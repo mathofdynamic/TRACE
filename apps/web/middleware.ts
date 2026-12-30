@@ -9,15 +9,14 @@ export function middleware(request: NextRequest) {
   });
   if (location) return NextResponse.redirect(location, 307);
 
-  // `/fa/...` and `/en/...` are the shareable addresses; the pages themselves have one path.
+  // `/fa/...` and `/en/...` are the shareable addresses; next.config.ts maps them to the one page.
+  // Rewriting here instead would turn into a request to ourselves behind an HTTPS proxy.
   const headers = new Headers(request.headers);
   headers.set(pathHeader, request.nextUrl.pathname + request.nextUrl.search);
   const split = splitLangPath(request.nextUrl.pathname);
-  if (!split) return NextResponse.next({ request: { headers } });
-  headers.set(langHeader, split.lang);
-  const url = request.nextUrl.clone();
-  url.pathname = split.path;
-  const response = NextResponse.rewrite(url, { request: { headers } });
+  if (split) headers.set(langHeader, split.lang);
+  const response = NextResponse.next({ request: { headers } });
+  if (!split) return response;
   response.cookies.set(langCookie, split.lang, {
     path: '/',
     maxAge: 60 * 60 * 24 * 365,

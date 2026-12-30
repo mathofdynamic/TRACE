@@ -36,6 +36,7 @@ export default defineConfig({
         TRACE_RELAY_URL: relayUrl,
         TRACE_PANEL_TOKEN: panelToken,
         TRACE_PANEL_USERS: 'trace-e2e-owner',
+        TRACE_ACCESS_KEY: 'e2e-access-key-e2e-access-key-e2e',
         TRACE_AUTH_SECRET: e2eAuthSecret,
         TRACE_PUBLIC_URL: e2eBaseUrl,
         GITHUB_OAUTH_CLIENT_ID: 'playwright-client',

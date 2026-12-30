@@ -24,6 +24,16 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: '/:lang(fa|en)', destination: '/' },
+        { source: '/:lang(fa|en)/:path*', destination: '/:path*' },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {

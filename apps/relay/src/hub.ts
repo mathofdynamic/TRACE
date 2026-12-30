@@ -302,6 +302,7 @@ export class Hub {
       return;
     }
 
+    if (message.animation && !text) return; // A GIF is a reaction, like a sticker.
     const files = collectFiles(message);
     const usable = files.filter((file) => (file.size ?? 0) <= maxFileBytes);
     const tooBig = files.find((file) => (file.size ?? 0) > maxFileBytes);

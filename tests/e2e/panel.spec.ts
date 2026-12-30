@@ -144,6 +144,16 @@ test.describe('who gets in', () => {
     expect((await request.get('/api/panel/state')).status()).toBe(401);
   });
 
+  test('a private link opens the panel and leaves no key in the address', async ({ page }) => {
+    await page.goto('/sign-in?next=%2Fapp%2Fgroups#key=wrong');
+    await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible();
+    expect(page.url()).not.toContain('wrong');
+    await page.goto('about:blank');
+    await page.goto('/sign-in?next=%2Fapp%2Fgroups#key=e2e-access-key-e2e-access-key-e2e');
+    await expect(page).toHaveURL(/\/app\/groups$/);
+    expect((await page.request.get('/api/panel/state')).status()).toBe(200);
+  });
+
   test('an account that was not named sees nothing', async ({ page }) => {
     await signIn(page, 'somebody-else');
     await page.goto('/app');

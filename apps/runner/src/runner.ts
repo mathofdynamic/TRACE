@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { BridgeTask, Outcome, RunnerMessage } from '@trace/bridge';
-import { AgentUnavailable, type AgentDriver, type RunState, type Started } from './agent.js';
+import {
+  AgentUnavailable,
+  ThreadGone,
+  type AgentDriver,
+  type RunState,
+  type Started,
+} from './agent.js';
 import type { ProjectConfig, RunnerConfig } from './config.js';
 import type { Journal, JournalEntry } from './journal.js';
 import {
@@ -39,6 +45,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const words = {
   fa: {
     noProject: 'این پروژه روی سرور تنظیم نشده است.',
+    threadGone:
+      'گفت‌وگوی این تاپیک در T3 حذف شده بود، پس این کار متوقف شد. پیام بعدی یک گفت‌وگوی تازه شروع می‌کند.',
     askedInApp: 'ایجنت داخل برنامه سؤالی پرسیده و منتظر جواب است. جواب را همین‌جا بنویسید.',
     unreadable: 'نتوانستم تغییرات را بررسی کنم',
     agentSays: 'ایجنت این کار را پرریسک دانسته',
@@ -46,6 +54,8 @@ const words = {
   },
   en: {
     noProject: 'This project is not set up on the server.',
+    threadGone:
+      'This topic’s conversation was deleted in T3, so this task stopped. The next message starts a new conversation.',
     askedInApp: 'The agent asked something inside the app and is waiting. Please answer here.',
     unreadable: 'The changes could not be checked',
     agentSays: 'The agent rated this as risky',
@@ -145,18 +155,22 @@ export class Runner {
     };
     // A restart in the middle of shipping must continue shipping, not repeat the request.
     if (!entry.runId)
-      entry =
-        entry.shipping && task.kind === 'request'
-          ? await this.ship(task, entry)
-          : await this.hand(task, project, entry);
+      try {
+        entry =
+          entry.shipping && task.kind === 'request'
+            ? await this.ship(task, entry)
+            : await this.hand(task, project, entry);
+      } catch (error) {
+        if (!(error instanceof ThreadGone)) throw error;
+        // A release belongs to work that is gone with its conversation; a request can start anew.
+        if (task.kind !== 'request' || entry.shipping)
+          return plain('failed', words[task.lang].threadGone);
+        await journal.delete(task.id);
+        entry = await this.hand(task, project, {});
+      }
     this.started(task, entry);
     const threadId = entry.threadId!;
-    const folder =
-      threads.get(threadId)?.folder ??
-      (await this.deps.driver.workspace(threadId).catch(() => null)) ??
-      project.path;
-    const record = { project: task.project, folder, taskId: task.id };
-    await threads.set(threadId, record);
+    await this.remember(task, project, threadId);
 
     let answer = await this.reply(task, entry, project);
     if ('outcome' in answer) return answer.outcome;
@@ -166,7 +180,7 @@ export class Runner {
       karchin: answer.report.karchin || undefined,
     };
     // Read before shipping: afterwards there is no difference left to describe.
-    const work = task.kind === 'request' ? await this.read(threadId, project, true) : null;
+    const work = task.kind === 'request' ? await this.read(task, threadId, project, true) : null;
     const facts = work?.facts.files ? work.facts : undefined;
     if (facts) await this.compare(task, threadId, project);
     let shipped = task.kind === 'ship' || (task.kind === 'request' && Boolean(entry.shipping));
@@ -190,8 +204,9 @@ export class Runner {
     const { status, message } = answer.report;
     shipped &&= status === 'done';
     if (shipped) {
-      const released = await this.read(threadId, project, true);
-      if (released) await threads.set(threadId, { ...record, shippedHead: released.head });
+      const released = await this.read(task, threadId, project, true);
+      const known = threads.get(threadId);
+      if (released && known) await threads.set(threadId, { ...known, shippedHead: released.head });
     }
     return {
       // After the shipping step there is nothing left to approve, only something to look at.
@@ -283,6 +298,7 @@ export class Runner {
         run = await driver.check(entry.threadId!, entry.runId!);
         blind = 0;
       } catch (error) {
+        if (error instanceof ThreadGone) return { outcome: plain('failed', text.threadGone) };
         if (!(error instanceof AgentUnavailable)) throw error;
         blind += 1;
         await pause(Math.min(blind * 5_000, 60_000));
@@ -313,20 +329,44 @@ export class Runner {
     }
   }
 
-  private read(threadId: string, project: ProjectConfig, fetch = false) {
-    const known = this.deps.threads.get(threadId);
-    return (this.deps.work ?? readWork)(
-      known?.folder ?? project.path,
-      project.worktreeBase ?? 'origin/HEAD',
-      { shippedHead: known?.shippedHead, fetch },
-    );
+  /**
+   * Notes where this conversation works. The agent app reports a separate folder only a moment
+   * after it started, and the project's own folder must never stand in for it: the risk check
+   * would then judge somebody else's files.
+   */
+  private async remember(task: BridgeTask, project: ProjectConfig, threadId: string) {
+    const { threads, driver } = this.deps;
+    const known = threads.get(threadId);
+    let folder = project.worktreeBase
+      ? known?.folder === project.path
+        ? undefined
+        : known?.folder
+      : project.path;
+    folder ??= (await driver.workspace(threadId).catch(() => null)) ?? undefined;
+    if (folder) await threads.set(threadId, { project: task.project, folder, taskId: task.id });
+    return folder;
+  }
+
+  /** Null when the folder is not known or cannot be read; that counts as risky. */
+  private async read(
+    task: BridgeTask,
+    threadId: string,
+    project: ProjectConfig,
+    fetch = false,
+  ): Promise<Work | null> {
+    const folder = await this.remember(task, project, threadId);
+    if (!folder) return null;
+    return (this.deps.work ?? readWork)(folder, project.worktreeBase ?? 'origin/HEAD', {
+      shippedHead: this.deps.threads.get(threadId)?.shippedHead,
+      fetch,
+    });
   }
 
   /** Warns when another unfinished conversation changed the same files. Never blocks the work. */
   private async compare(task: BridgeTask, threadId: string, project: ProjectConfig) {
     if (!project.worktreeBase) return; // One shared folder: every change would look shared.
     try {
-      const mine = await this.read(threadId, project);
+      const mine = await this.read(task, threadId, project);
       if (!mine?.changes.length) return;
       for (const other of this.deps.threads.others(threadId, task.project)) {
         const theirs = await (this.deps.work ?? readWork)(other.folder, project.worktreeBase, {

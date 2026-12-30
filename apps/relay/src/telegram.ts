@@ -23,6 +23,8 @@ export type TgMessage = {
   caption?: string;
   photo?: Array<TgFile & { width: number; height: number }>;
   document?: TgFile;
+  /** Set together with `document` for GIFs. */
+  animation?: TgFile;
   video?: TgFile;
   audio?: TgFile;
   voice?: TgFile;
