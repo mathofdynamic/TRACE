@@ -7,7 +7,7 @@ on:
 
 jobs:
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # newest image Playwright 1.55 supports
     services:
       postgres:
         image: postgres:17.5

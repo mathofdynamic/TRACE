@@ -168,6 +168,9 @@ describe('production canary deployment runtime mode', () => {
       'GITHUB_WEBHOOK_SECRET',
       'GITHUB_OAUTH_CLIENT_SECRET',
       'TRACE_AUTH_SECRET',
+      'TRACE_RELAY_URL',
+      'TRACE_PANEL_TOKEN',
+      'TRACE_PANEL_USERS',
     ]);
     expect(production.d1_databases).toEqual([
       expect.objectContaining({

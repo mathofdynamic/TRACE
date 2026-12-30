@@ -44,7 +44,10 @@
     "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_WEBHOOK_SECRET",
     "GITHUB_OAUTH_CLIENT_SECRET",
-    "TRACE_AUTH_SECRET"
+    "TRACE_AUTH_SECRET",
+    "TRACE_RELAY_URL",
+    "TRACE_PANEL_TOKEN",
+    "TRACE_PANEL_USERS"
   ],
   "backendUrl": "https://trace-production.mathofdynamic2.workers.dev"
 }

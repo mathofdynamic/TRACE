@@ -2225,3 +2225,29 @@
 - Validation: 132 focused CLI tests, 24 model/provider tests, 7 analysis tests, full `pnpm check` (format/lint/types/workspace tests/build), exact candidate packaging, fresh Linux installation with real init/validate/analyze/daily/weekly/PR planning and privacy false/false, and `git diff --check` PASS. Package contains only its JS bundle, manifest, README and third-party notices; no install scripts, native addons, credentials or runtime state. Windows and required PR CI remain pending actual GitHub results.
 
 - Comparing the local and CI candidate revealed identical file bytes but differing tar modes (local restrictive umask: 0600; CI: 0644). Normalize staged documentation/manifest modes to 0644 while retaining executable 0755, so exact source builds produce matching release checksums.
+
+## Telegram agent bridge — step 1 (2026-12-30)
+
+- New product direction from the owner: a team sends work from Telegram topics to agent threads on its own server and gets results back in the same topic. This supersedes the phase order for this work. The old interface will be replaced in a later step; nothing was removed yet.
+- Added `packages/trace-bridge` (contract), `apps/relay` (Cloudflare Worker and Durable Object) and `apps/runner` (outgoing connection to T3). Existing apps and packages are unchanged.
+- Owner decisions: everyone in a paired group may send work, every message is a task, one topic is one thread with a first-in-first-out queue, normal work ships by itself, risky work needs a confirmation in the topic, Persian and English.
+- The agent stops before shipping. The runner decides from the real changed files plus the agent's own rating; unreadable changes or a missing result block never ship by themselves. T3 threads have full access, so this is an instruction and not a technical lock.
+- Validation: 47 new unit tests, lint, format, types, all workspace unit tests and all 18 builds PASS. Three CLI tests exceeded their 5 s limit while the machine was overloaded and PASS when run alone (132/132).
+- Local acceptance with the real Workers runtime, a fake Telegram API and real T3 threads in a throwaway repository: Persian request with an image, queued follow-up in the same thread, parallel topics, risky change confirmed and declined, runner killed while shipping (shipped once), server offline, and T3 unreachable with a timed retry. The live run exposed a branch-name collision that would have blocked retries; fixed with a unique branch per try.
+- Deployed the new Worker `trace-relay` (version `bb642985-1099-49ce-9fe4-b62f961c8763`), connected the bot webhook and installed the runner as a user service on the owner's server. Unauthenticated calls return 401. `trace-production` and `trace-test-staging` were not touched.
+- Pinned `wrangler` and `@opennextjs/cloudflare` instead of `latest`, which upgraded the production toolchain whenever the lockfile was regenerated.
+- Not done in step 1: a real Telegram group, voice messages, stopping a running task, and a panel for pairing.
+
+## New site, panel and reports (2026-12-30)
+
+- Removed the previous interface completely: all pages and components, the 20,729-line stylesheet, `packages/ui`, `Design-system/`, two redesign documents and the browser tests for those pages. API routes, sign-in, the database, CLI and sync are unchanged. Views for synchronized `.trace` records (changes, conflicts, decisions, rules, activity) no longer exist; their data and API do.
+- New site (home, how it works, security, guide, sign-in) and panel (today, tasks, task story, reports, groups, projects, settings), in Persian and English, light and dark. Design rules in `DOC/design.md`.
+- Relay: report builder and evening report per group, panel API with its own key, voice messages through Workers AI, better topic names, overlap notices, panel actions. The database of the first release is upgraded in place.
+- Runner: change facts, comparison of unfinished conversations, project discovery and switching on from the panel. KarChin logging stays with the agent, which follows the owner's instructions and returns the task id; the panel shows whether it was logged.
+- Access: the panel only opens for GitHub logins in `TRACE_PANEL_USERS`. The acting name always comes from the session. Attachments are shown only when their bytes are a raster image.
+- Live run with real T3 threads: two topics changed one file; both were warned once, both changes shipped, and the second agent merged with the first. Persian speech needed a language hint, otherwise the model answered in Latin letters; only tested with a synthetic voice.
+- Not possible: stopping a running task. T3 has no command for it.
+- `TRACE_RELAY_URL`, `TRACE_PANEL_TOKEN` and `TRACE_PANEL_USERS` are part of the protected release: they come from the `production-canary` environment and are deployed with the other Worker secrets. The verifier accepts earlier versions that have none of the three, but never only some.
+- Registered the serving version `77140a78-c98c-4e04-be7e-df02624f198b` (source `cb20e953ed211a66a38db3bfcb82a6e8f1197ad2`) as rollback baseline from its release run 37461843091 and the independent protected inspection 37462368095.
+- Moved to Next.js 16.5.3, React 19.1.10, `@opennextjs/cloudflare` 1.21.2 and `wrangler` 4.160.1, because the 15.x release line is out of support. The adapter version matters: 1.20.2 builds with Next.js 16.5 but every page fails at run time. Webpack stays selected because the build relies on the `workerd` condition.
+- Accepted in a real Telegram group by the owner on 2026-12-30.

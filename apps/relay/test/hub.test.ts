@@ -1,0 +1,586 @@
+import { DatabaseSync } from 'node:sqlite';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Outcome, RelayMessage } from '@trace/bridge';
+import { Hub, type SqlValue } from '../src/hub.js';
+import type { TgMessage, TgReply } from '../src/telegram.js';
+import { splitText } from '../src/telegram.js';
+
+const chat = { id: -100, type: 'supergroup', title: 'Team', is_forum: true };
+const sara = { id: 7, first_name: 'Sara' };
+const minute = 60_000;
+
+function setup() {
+  const db = new DatabaseSync(':memory:');
+  const world = {
+    now: Date.parse('2026-12-30T08:00:00Z'), // 11:30 in Tehran
+    online: true,
+    wake: 0,
+    calls: [] as Array<{ method: string; payload: Record<string, unknown> }>,
+    toRunner: [] as RelayMessage[],
+    telegramReply: undefined as undefined | ((method: string) => TgReply | undefined),
+    topic: 500,
+    message: 1,
+    update: 1,
+    heard: null as string | null,
+    hints: [] as string[],
+  };
+  const deps = {
+    sql: <T>(query: string, ...params: SqlValue[]) => db.prepare(query).all(...params) as T[],
+    telegram: async (method: string, payload: Record<string, unknown>) => {
+      world.calls.push({ method, payload });
+      const forced = world.telegramReply?.(method);
+      if (forced) return forced;
+      return method === 'createForumTopic'
+        ? { ok: true as const, result: { message_thread_id: ++world.topic } }
+        : { ok: true as const, result: {} };
+    },
+    sendToRunner: (message: RelayMessage) => {
+      if (world.online) world.toRunner.push(message);
+      return world.online;
+    },
+    runnerOnline: () => world.online,
+    now: () => world.now,
+    wakeAt: (time: number) => void (world.wake = time),
+    transcribe: async (_file: string, lang: string) => {
+      world.hints.push(lang);
+      return world.heard;
+    },
+    timeZone: 'Asia/Tehran',
+  };
+  let hub = new Hub(deps);
+  return {
+    world,
+    db,
+    get hub() {
+      return hub;
+    },
+    restart: () => void (hub = new Hub(deps)),
+    async say(text: string, extra: Partial<TgMessage> & { topic?: number } = {}) {
+      const { topic, ...rest } = extra;
+      const message: TgMessage = {
+        message_id: world.message++,
+        chat,
+        from: sara,
+        text,
+        ...(topic ? { is_topic_message: true, message_thread_id: topic } : {}),
+        ...rest,
+      };
+      await hub.handleUpdate({ update_id: world.update++, message });
+      return message;
+    },
+    press: (data: string, chatId = chat.id) =>
+      hub.handleUpdate({
+        update_id: world.update++,
+        callback_query: {
+          id: 'q',
+          from: { id: 9, first_name: 'Ali' },
+          data,
+          message: { message_id: 900, chat: { ...chat, id: chatId } },
+        },
+      }),
+    async pair(project = 'trace') {
+      const { code } = hub.createPairCode(project);
+      await this.say(`/pair ${code}`);
+      world.calls.length = 0;
+    },
+    tasks: () => world.toRunner.flatMap((m) => (m.type === 'task' ? [m.task] : [])),
+    texts: () =>
+      world.calls.filter((c) => c.method === 'sendMessage').map((c) => String(c.payload.text)),
+    result: (taskId: number, outcome: Partial<Outcome> = {}) =>
+      hub.handleRunner({
+        type: 'result',
+        taskId,
+        outcome: {
+          status: 'done',
+          message: 'Finished',
+          links: [],
+          reasons: [],
+          shipped: false,
+          ...outcome,
+        },
+      }),
+    state: (id: number) =>
+      (db.prepare('SELECT state FROM tasks WHERE id = ?').get(id) as { state: string }).state,
+  };
+}
+
+let t: ReturnType<typeof setup>;
+beforeEach(async () => {
+  t = setup();
+  await t.pair();
+  t.db.exec('UPDATE groups SET report_on = 0'); // Reports have their own tests.
+});
+
+describe('groups', () => {
+  it('ignores groups that were never paired, without replying', async () => {
+    await t.say('do something', { chat: { ...chat, id: -200 } });
+    expect(t.world.calls).toEqual([]);
+    expect(t.tasks()).toEqual([]);
+  });
+
+  it('accepts a pairing code once and only in time', async () => {
+    const other = { ...chat, id: -300 };
+    const { code } = t.hub.createPairCode('trace');
+    await t.say(`/pair ${code}`, { chat: other });
+    await t.say('works', { chat: other });
+    expect(t.tasks()).toHaveLength(1);
+    await t.say(`/pair ${code}`, { chat: { ...chat, id: -400 } });
+    await t.say('no', { chat: { ...chat, id: -400 } });
+    const late = t.hub.createPairCode('trace').code;
+    t.world.now += 25 * 60 * minute;
+    await t.say(`/pair ${late}`, { chat: { ...chat, id: -500 } });
+    await t.say('no', { chat: { ...chat, id: -500 } });
+    expect(t.tasks()).toHaveLength(1);
+  });
+
+  it('ignores private chats and other bots', async () => {
+    await t.say('hi', { chat: { id: 7, type: 'private' } });
+    await t.say('spam', { from: { id: 8, is_bot: true, first_name: 'Bot' } });
+    expect(t.tasks()).toEqual([]);
+  });
+});
+
+describe('topics and queue', () => {
+  it('opens a topic for a request written in General', async () => {
+    await t.say('Make the logo bigger');
+    expect(t.world.calls.map((c) => c.method)).toContain('createForumTopic');
+    expect(t.tasks()[0]).toMatchObject({ title: 'Make the logo bigger', threadId: null });
+    const forward = t.world.calls.find((c) => c.method === 'forwardMessage');
+    expect(forward?.payload).toMatchObject({ message_thread_id: 501 });
+  });
+
+  it('answers inside the new topic, pointing at the forwarded request', async () => {
+    t.world.telegramReply = (method) =>
+      method === 'forwardMessage' ? { ok: true, result: { message_id: 777 } } : undefined;
+    await t.say('hello');
+    await t.result(1);
+    const answer = t.world.calls.find((c) => c.method === 'sendMessage');
+    expect(answer?.payload).toMatchObject({
+      message_thread_id: 501,
+      reply_parameters: { message_id: 777 },
+    });
+  });
+
+  it('writes the request out when it cannot be forwarded', async () => {
+    t.world.telegramReply = (method) =>
+      method === 'forwardMessage' ? { ok: false, code: 400, description: 'protected' } : undefined;
+    await t.say('Make the logo bigger');
+    expect(t.texts()[0]).toContain('Make the logo bigger');
+    expect(t.tasks()).toHaveLength(1);
+  });
+
+  it('runs one task per topic, in order, in the same thread', async () => {
+    await t.say('first', { topic: 10 });
+    await t.say('second', { topic: 10 });
+    await t.say('third', { topic: 10 });
+    expect(t.tasks().map((x) => x.text)).toEqual(['first']);
+    await t.hub.handleRunner({ type: 'started', taskId: t.tasks()[0]!.id, threadId: 'th-1' });
+    await t.result(t.tasks()[0]!.id);
+    expect(t.tasks().map((x) => x.text)).toEqual(['first', 'second']);
+    expect(t.tasks()[1]!.threadId).toBe('th-1');
+  });
+
+  it('leaves the bot’s own name out of the request', async () => {
+    await t.say('@trace_agent_bot make the logo bigger', { topic: 10 });
+    await t.say('ask @sara_bot_fan about it', { topic: 11 });
+    expect(t.tasks().map((x) => x.text)).toEqual([
+      'make the logo bigger',
+      'ask @sara_bot_fan about it',
+    ]);
+  });
+
+  it('runs different topics side by side', async () => {
+    await t.say('a', { topic: 10 });
+    await t.say('b', { topic: 11 });
+    expect(t.tasks().map((x) => x.text)).toEqual(['a', 'b']);
+  });
+
+  it('uses the whole group as one conversation when topics are off', async () => {
+    const plain = { ...chat, id: -600, is_forum: false };
+    await t.say(`/pair ${t.hub.createPairCode('trace').code}`, { chat: plain });
+    await t.say('one', { chat: plain, message_thread_id: 44 });
+    await t.say('two', { chat: plain });
+    expect(t.tasks().map((x) => x.text)).toEqual(['one']);
+  });
+
+  it('does not add a message twice when Telegram repeats it', async () => {
+    const message = await t.say('once', { topic: 10 });
+    await t.hub.handleUpdate({ update_id: t.world.update - 1, message });
+    await t.hub.handleUpdate({ update_id: 9_999, message });
+    await t.result(t.tasks()[0]!.id);
+    expect(t.tasks()).toHaveLength(1);
+  });
+
+  it('joins an album into one request', async () => {
+    const photo = (id: string) => [{ file_id: id, width: 9, height: 9, file_size: 10 }];
+    const album = { topic: 10, media_group_id: 'g', text: undefined };
+    await t.say('', { ...album, caption: 'Fix these', photo: photo('p1') });
+    await t.say('', { ...album, photo: photo('p2') });
+    expect(t.tasks()).toEqual([]);
+    t.world.now = t.world.wake;
+    await t.hub.advance();
+    expect(t.tasks()).toHaveLength(1);
+    expect(t.tasks()[0]).toMatchObject({ text: 'Fix these' });
+    expect(t.tasks()[0]!.files).toHaveLength(2);
+  });
+
+  it('takes an edit into account until the agent has the message', async () => {
+    await t.say('first', { topic: 10 });
+    const second = await t.say('secnd', { topic: 10 });
+    await t.hub.handleUpdate({
+      update_id: 8_000,
+      edited_message: { ...second, text: 'second, fixed' },
+    });
+    await t.result(t.tasks()[0]!.id);
+    expect(t.tasks()[1]!.text).toBe('second, fixed');
+  });
+
+  it('keeps the request and explains once when it may not create topics', async () => {
+    t.world.telegramReply = (method) =>
+      method === 'createForumTopic'
+        ? { ok: false, code: 400, description: 'not enough rights' }
+        : undefined;
+    await t.say('hello there');
+    t.world.now += minute;
+    await t.hub.advance();
+    expect(t.texts()).toHaveLength(1);
+    t.world.telegramReply = undefined;
+    t.world.now += minute;
+    await t.hub.advance();
+    expect(t.tasks()).toHaveLength(1);
+  });
+
+  it('cancels only what is still waiting', async () => {
+    await t.say('running', { topic: 10 });
+    await t.say('waiting', { topic: 10 });
+    await t.say('/cancel', { topic: 10 });
+    await t.result(t.tasks()[0]!.id);
+    expect(t.tasks()).toHaveLength(1);
+  });
+});
+
+describe('server away', () => {
+  it('waits for the server and starts when it returns', async () => {
+    t.world.online = false;
+    await t.say('later', { topic: 10 });
+    expect(t.texts()).toHaveLength(1);
+    t.world.online = true;
+    await t.hub.handleRunner({
+      type: 'hello',
+      protocol: 1,
+      name: 'home',
+      projects: ['trace'],
+      candidates: ['shop'],
+    });
+    expect(t.tasks().map((x) => x.text)).toEqual(['later']);
+  });
+
+  it('hands open tasks over again after a reconnect or a relay restart', async () => {
+    await t.say('x', { topic: 10 });
+    t.restart();
+    await t.hub.handleRunner({
+      type: 'hello',
+      protocol: 1,
+      name: 'home',
+      projects: ['trace'],
+      candidates: ['shop'],
+    });
+    expect(t.tasks().map((x) => x.id)).toEqual([1, 1]);
+  });
+
+  it('retries every minute ten times, then every fifteen, and tells the topic once', async () => {
+    await t.say('x', { topic: 10 });
+    const waits: number[] = [];
+    for (let i = 0; i < 13; i += 1) {
+      await t.hub.handleRunner({ type: 'retry', taskId: 1, reason: 'T3 is down' });
+      const sent = t.tasks().length;
+      waits.push((t.world.wake - t.world.now) / minute);
+      t.world.now = t.world.wake - 1;
+      await t.hub.advance();
+      expect(t.tasks()).toHaveLength(sent);
+      t.world.now += 1;
+      await t.hub.advance();
+      expect(t.tasks()).toHaveLength(sent + 1);
+    }
+    expect(waits).toEqual([...Array(10).fill(1), 15, 15, 15]);
+    expect(t.texts()).toHaveLength(1);
+  });
+
+  it('shows why a task is stuck in /status', async () => {
+    await t.say('x', { topic: 10 });
+    await t.hub.handleRunner({ type: 'retry', taskId: 1, reason: 'T3 is not running' });
+    await t.say('/status', { topic: 10 });
+    expect(t.texts().at(-1)).toContain('T3 is not running');
+  });
+
+  it('gives up after a week and lets the next task run', async () => {
+    await t.say('old', { topic: 10 });
+    await t.hub.handleRunner({ type: 'retry', taskId: 1, reason: 'down' });
+    t.world.now += 6 * 24 * 60 * minute;
+    await t.say('new', { topic: 10 });
+    await t.hub.handleRunner({ type: 'retry', taskId: 1, reason: 'still down' });
+    t.world.now += 1.1 * 24 * 60 * minute;
+    await t.hub.advance();
+    expect(t.state(1)).toBe('expired');
+    expect(t.tasks().at(-1)!.text).toBe('new');
+  });
+
+  it('closes a running task when the server has been gone for a week', async () => {
+    await t.say('old', { topic: 10 });
+    t.world.online = false;
+    t.world.now += 8 * 24 * 60 * minute;
+    await t.hub.advance();
+    expect(t.state(1)).toBe('expired');
+  });
+});
+
+describe('confirmation', () => {
+  const risky = { status: 'confirm' as const, message: 'Ready', reasons: ['Changes payments'] };
+
+  it('holds the topic until someone confirms, then ships before anything else', async () => {
+    await t.say('change prices', { topic: 10 });
+    await t.hub.handleRunner({ type: 'started', taskId: 1, threadId: 'th-1' });
+    await t.result(1, risky);
+    await t.say('next one', { topic: 10 });
+    expect(t.tasks()).toHaveLength(1);
+    await t.press('ok:1');
+    expect(t.tasks()[1]).toMatchObject({ kind: 'ship', author: 'Ali', threadId: 'th-1' });
+    await t.result(t.tasks()[1]!.id);
+    expect(t.tasks()[2]).toMatchObject({ kind: 'request', text: 'next one' });
+  });
+
+  it('counts only the first answer', async () => {
+    await t.say('x', { topic: 10 });
+    await t.result(1, risky);
+    await t.press('no:1');
+    await t.press('ok:1');
+    expect(t.tasks().map((x) => x.kind)).toEqual(['request', 'decline']);
+  });
+
+  it('refuses a button pressed from another group', async () => {
+    await t.say('x', { topic: 10 });
+    await t.result(1, risky);
+    await t.press('ok:1', -999);
+    expect(t.state(1)).toBe('confirm');
+  });
+
+  it('cannot confirm a task that is not waiting for it', async () => {
+    await t.say('x', { topic: 10 });
+    await t.press('ok:1');
+    expect(t.tasks()).toHaveLength(1);
+  });
+});
+
+describe('delivery to Telegram', () => {
+  it('posts a repeated result once and acknowledges both', async () => {
+    await t.say('x', { topic: 10 });
+    await t.result(1);
+    await t.result(1);
+    expect(t.texts()).toEqual(['Finished']);
+    expect(t.world.toRunner.filter((m) => m.type === 'ack')).toHaveLength(2);
+  });
+
+  it('keeps messages in order while Telegram is down and sends each once', async () => {
+    await t.say('x', { topic: 10 });
+    t.world.telegramReply = () => ({ ok: false, code: 0, description: 'down' });
+    await t.result(1, { message: 'A' });
+    await t.say('/status', { topic: 10 });
+    t.world.calls.length = 0;
+    t.world.telegramReply = undefined;
+    t.world.now += minute;
+    await t.hub.advance();
+    expect(t.texts()).toHaveLength(2);
+    expect(t.texts()[0]).toBe('A');
+  });
+
+  it('splits long text without losing any of it', () => {
+    const text = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+    const parts = splitText(text);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((part) => part.length <= 4000)).toBe(true);
+    expect(parts.join('\n')).toBe(text);
+  });
+});
+
+describe('voice', () => {
+  const voice = { voice: { file_id: 'v1', mime_type: 'audio/ogg' }, text: undefined, topic: 10 };
+
+  it('turns a voice message into a request and shows what it understood', async () => {
+    t.world.heard = 'لوگو را بزرگ‌تر کن';
+    await t.say('', voice);
+    expect(t.tasks()[0]).toMatchObject({ text: 'لوگو را بزرگ‌تر کن', lang: 'fa', files: [] });
+    expect(t.texts()[0]).toContain('لوگو را بزرگ‌تر کن');
+  });
+
+  it('listens for the language the group last wrote in', async () => {
+    t.world.heard = 'x';
+    await t.say('', voice);
+    await t.say('Please fix the menu', { topic: 11 });
+    await t.say('', { ...voice, topic: 12 });
+    expect(t.world.hints).toEqual(['fa', 'en']);
+  });
+
+  it('asks for text when nothing was understood', async () => {
+    await t.say('', voice);
+    expect(t.tasks()).toEqual([]);
+    expect(t.texts()).toHaveLength(1);
+  });
+});
+
+describe('topic names', () => {
+  it('improves its own topic name once and never touches a name people chose', async () => {
+    await t.say('hey can you maybe make that logo thing bigger');
+    await t.result(1, { title: 'Bigger logo' });
+    await t.say('another', { topic: 501 });
+    await t.result(2, { title: 'Something else' });
+    await t.say('mine', { topic: 10 });
+    await t.result(3, { title: 'Agent title' });
+    const renames = t.world.calls.filter((c) => c.method === 'editForumTopic');
+    expect(renames.map((c) => c.payload.name)).toEqual(['Bigger logo']);
+  });
+});
+
+describe('overlap', () => {
+  it('tells both topics once', async () => {
+    await t.say('a', { topic: 10 });
+    await t.say('b', { topic: 11 });
+    const overlap = { type: 'overlap' as const, files: ['src/a.ts'], total: 1 };
+    await t.hub.handleRunner({ ...overlap, taskId: 1, otherTaskId: 2 });
+    await t.hub.handleRunner({ ...overlap, taskId: 2, otherTaskId: 1 });
+    const sent = t.world.calls.filter((c) => c.method === 'sendMessage');
+    expect(sent.map((c) => c.payload.message_thread_id)).toEqual([10, 11]);
+    expect(t.hub.panelState(1).overlaps[0]).toMatchObject({ files: ['src/a.ts'] });
+  });
+});
+
+describe('daily report', () => {
+  const at = (time: string) => void (t.world.now = Date.parse(`2026-12-30T${time}Z`));
+  beforeEach(() => t.db.exec('UPDATE groups SET report_on = 1'));
+
+  it('arrives once, at the chosen local time', async () => {
+    await t.say('Make the logo bigger', { topic: 10 });
+    await t.result(1, { message: 'The logo is bigger now.', shipped: true });
+    t.world.calls.length = 0;
+    expect(new Date(t.world.wake).toISOString()).toBe('2026-12-30T17:30:00.000Z'); // 21:00 Tehran
+    at('17:29:00');
+    await t.hub.advance();
+    expect(t.texts()).toEqual([]);
+    at('17:30:00');
+    await t.hub.advance();
+    await t.hub.advance();
+    expect(t.texts()).toHaveLength(1);
+    expect(t.texts()[0]).toContain('The logo is bigger now.');
+    expect(t.texts()[0]).toContain('Sara');
+  });
+
+  it('says nothing on a quiet day', async () => {
+    at('18:00:00');
+    await t.hub.advance();
+    expect(t.texts()).toEqual([]);
+  });
+
+  it('does not fire at once when the time moves to earlier today', async () => {
+    await t.say('x', { topic: 10 });
+    t.world.calls.length = 0;
+    await t.hub.panelAction({ type: 'report', chatId: chat.id, on: true, at: 60 });
+    expect(t.texts()).toEqual([]);
+  });
+});
+
+describe('panel', () => {
+  const hello = () =>
+    t.hub.handleRunner({
+      type: 'hello',
+      protocol: 1,
+      name: 'home',
+      projects: ['trace'],
+      candidates: ['shop'],
+    });
+
+  it('shows the server, groups and tasks', async () => {
+    await hello();
+    await t.say('x', { topic: 10 });
+    await t.hub.handleRunner({
+      type: 'started',
+      taskId: 1,
+      threadId: 'th-1',
+      link: 'https://t3.example/1',
+    });
+    const state = t.hub.panelState(1);
+    expect(state.runner).toMatchObject({ online: true, name: 'home', candidates: ['shop'] });
+    expect(state.groups[0]).toMatchObject({ project: 'trace', title: 'Team' });
+    expect(state.topics[0]).toMatchObject({ link: 'https://t3.example/1' });
+    expect(state.topics[0]!.tasks[0]).toMatchObject({ state: 'running', author: 'Sara' });
+    expect(t.hub.panelTopic(chat.id, 10)?.tasks).toHaveLength(1);
+    expect(t.hub.panelTopic(chat.id, 99)).toBeNull();
+  });
+
+  it('confirms from the panel, once', async () => {
+    await t.say('x', { topic: 10 });
+    await t.result(1, { status: 'confirm', message: 'Ready' });
+    const confirm = { type: 'confirm' as const, taskId: 1, by: 'Owner' };
+    expect(await t.hub.panelAction(confirm)).toEqual({ ok: true });
+    expect(await t.hub.panelAction(confirm)).toMatchObject({ ok: false });
+    expect(t.tasks()[1]).toMatchObject({ kind: 'ship', author: 'Owner' });
+    expect(t.hub.panelTopic(chat.id, 10)!.tasks[0]!.confirmedBy).toBe('Owner');
+  });
+
+  it('sends a request to a new or an existing topic, and shows it in Telegram', async () => {
+    await t.hub.panelAction({
+      type: 'send',
+      chatId: chat.id,
+      topicId: null,
+      text: 'From the panel',
+      by: 'Owner',
+    });
+    expect(t.tasks()[0]).toMatchObject({ text: 'From the panel', author: 'Owner' });
+    expect(t.texts()[0]).toContain('From the panel');
+    const unknown = { type: 'send' as const, chatId: -1, topicId: null, text: 'x', by: 'Owner' };
+    expect(await t.hub.panelAction(unknown)).toMatchObject({ ok: false });
+  });
+
+  it('gives codes only for projects the server has', async () => {
+    await hello();
+    expect(await t.hub.panelAction({ type: 'pair', project: 'nope' })).toMatchObject({ ok: false });
+    const paired = await t.hub.panelAction({ type: 'pair', project: 'trace' });
+    expect(paired).toMatchObject({ ok: true, code: expect.stringMatching(/^[A-Z0-9]{8}$/) });
+  });
+
+  it('retries now, cancels, and disconnects a group', async () => {
+    await t.say('x', { topic: 10 });
+    await t.say('y', { topic: 10 });
+    await t.hub.handleRunner({ type: 'retry', taskId: 1, reason: 'down' });
+    await t.hub.panelAction({ type: 'retry', taskId: 1 });
+    expect(t.tasks().map((x) => x.id)).toEqual([1, 1]);
+    await t.hub.panelAction({ type: 'cancel', taskId: 2 });
+    expect(t.state(2)).toBe('cancelled');
+    await t.hub.panelAction({ type: 'unpair', chatId: chat.id });
+    await t.say('ignored', { topic: 10 });
+    expect(t.tasks()).toHaveLength(2);
+  });
+});
+
+describe('upgrade', () => {
+  it('keeps the data of the first release', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`CREATE TABLE groups (chat_id INTEGER PRIMARY KEY, project TEXT NOT NULL, title TEXT, paired_at INTEGER NOT NULL);
+      INSERT INTO groups VALUES (-1, 'trace', 'Old', 5);
+      CREATE TABLE topics (chat_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, thread_id TEXT, link TEXT, title TEXT NOT NULL, PRIMARY KEY (chat_id, topic_id));
+      CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, needs_topic INTEGER NOT NULL DEFAULT 0, message_id INTEGER, reply_id INTEGER, media_group TEXT, kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, lang TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, noticed INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, created_at INTEGER NOT NULL, finished_at INTEGER, outcome TEXT, last_error TEXT, UNIQUE (chat_id, message_id));`);
+    const make = () =>
+      new Hub({
+        sql: <T>(query: string, ...params: SqlValue[]) => db.prepare(query).all(...params) as T[],
+        telegram: async () => ({ ok: true, result: {} }),
+        sendToRunner: () => false,
+        runnerOnline: () => false,
+        now: () => 10,
+        wakeAt: () => undefined,
+        transcribe: async () => null,
+        timeZone: 'Asia/Tehran',
+      });
+    make();
+    expect(make().panelState(1).groups).toEqual([
+      { chatId: -1, title: 'Old', project: 'trace', pairedAt: 5, reportOn: true, reportAt: 1260 },
+    ]);
+  });
+});

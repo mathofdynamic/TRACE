@@ -1,0 +1,54 @@
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+
+const projectSchema = z.object({
+  /** Stays on this machine; the relay only ever learns the project's short name. */
+  path: z.string().min(1),
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  options: z.record(z.string(), z.string()).default({}),
+  /** Each topic gets its own worktree from this ref. Null runs in the project folder itself. */
+  worktreeBase: z.string().min(1).nullable().default('origin/main'),
+  /** Extra path patterns (regular expressions) that always need a confirmation. */
+  riskyPaths: z.array(z.string()).default([]),
+});
+export type ProjectConfig = z.infer<typeof projectSchema>;
+
+export const configSchema = z.object({
+  relayUrl: z.url(),
+  token: z.string().min(32),
+  name: z.string().min(1).max(80),
+  /** Folders whose Git projects can be switched on from the panel. */
+  roots: z.array(z.string()).default([]),
+  /** The agent new projects start with. */
+  defaults: z
+    .object({
+      provider: z.string().min(1),
+      model: z.string().min(1),
+      options: z.record(z.string(), z.string()).default({}),
+    })
+    .default({ provider: 'claudeAgent', model: 'claude-opus-5-6', options: { effort: 'high' } }),
+  maxParallel: z.number().int().min(1).max(10).default(3),
+  projects: z.record(z.string().regex(/^[\w.-]{1,80}$/), projectSchema),
+});
+export type RunnerConfig = z.infer<typeof configSchema>;
+
+export const configPath = () =>
+  process.env.TRACE_RUNNER_CONFIG ?? join(homedir(), '.config/trace-runner/config.json');
+export const statePath = () =>
+  process.env.TRACE_RUNNER_STATE ?? join(homedir(), '.local/state/trace-runner');
+
+export async function loadConfig() {
+  return configSchema.parse(JSON.parse(await readFile(configPath(), 'utf8')));
+}
+
+/** Written next to the target and renamed, so a crash never leaves half a file. */
+export async function writePrivate(path: string, content: string) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, content, { mode: 0o600 });
+  await chmod(temporary, 0o600);
+  await rename(temporary, path);
+}

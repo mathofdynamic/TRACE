@@ -1,0 +1,26 @@
+{
+  "name": "@trace/runner",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "trace-runner": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js run",
+    "test:unit": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@trace/bridge": "workspace:*",
+    "ws": "8.21.0",
+    "zod": "4.0.17"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.2",
+    "vitest": "3.2.4"
+  }
+}

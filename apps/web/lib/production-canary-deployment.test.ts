@@ -119,7 +119,7 @@ describe('production GitHub runtime variable mapping', () => {
 });
 
 describe('production Worker secrets file', () => {
-  it('creates exactly five runtime secret keys and excludes the deploy token', () => {
+  it('creates exactly the approved runtime secret keys and excludes the deploy token', () => {
     const secrets = buildProductionWorkerSecrets({
       ...productionSecretEnvironment,
       CLOUDFLARE_API_TOKEN: 'must-not-be-in-runtime-secrets',
@@ -130,6 +130,9 @@ describe('production Worker secrets file', () => {
       'GITHUB_WEBHOOK_SECRET',
       'GITHUB_OAUTH_CLIENT_SECRET',
       'TRACE_AUTH_SECRET',
+      'TRACE_RELAY_URL',
+      'TRACE_PANEL_TOKEN',
+      'TRACE_PANEL_USERS',
     ]);
     expect(Object.keys(secrets)).toEqual(productionWorkerSecretNames);
     expect(JSON.stringify(secrets)).not.toContain('CLOUDFLARE_API_TOKEN');
@@ -189,7 +192,7 @@ describe('production Worker secrets file', () => {
 describe('production Worker secret metadata', () => {
   const requiredNames = productionWorkerSecretNames.map((name) => ({ name, type: 'secret_text' }));
 
-  it('requires the five deployed names and rejects Cloudflare/source secrets', () => {
+  it('requires every deployed name and rejects Cloudflare/source secrets', () => {
     expect(assertProductionWorkerSecretNames([], 'before')).toEqual([]);
     expect(assertProductionWorkerSecretNames(requiredNames, 'after')).toEqual(
       requiredNames.map(({ name }) => name).sort(),
@@ -210,7 +213,7 @@ describe('production Worker secret metadata', () => {
 });
 
 describe('production Wrangler configuration', () => {
-  it('declares only the five secrets and keeps the generated runtime closed and isolated', () => {
+  it('declares only the approved secrets and keeps the generated runtime closed and isolated', () => {
     const runnerTemp = createTemporaryDirectory();
     const destination = path.join(runnerTemp, 'wrangler.json');
     const config = writeProductionWranglerConfig(
@@ -228,6 +231,9 @@ describe('production Wrangler configuration', () => {
       'GITHUB_WEBHOOK_SECRET',
       'GITHUB_OAUTH_CLIENT_SECRET',
       'TRACE_AUTH_SECRET',
+      'TRACE_RELAY_URL',
+      'TRACE_PANEL_TOKEN',
+      'TRACE_PANEL_USERS',
     ]);
     expect(production.vars).toMatchObject({
       TRACE_DEPLOYMENT_ENV: 'production',
