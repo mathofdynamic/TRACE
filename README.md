@@ -25,7 +25,7 @@ Telegram topic → Relay (Cloudflare) ⇄ Runner (your server) → T3 → agent
 | --- | --- |
 | `apps/relay` | Cloudflare Worker with the groups, queue, confirmations and reports. [How it works and how to set it up](apps/relay/README.md) |
 | `apps/runner` | Runs on your server, connects outwards, hands tasks to T3 |
-| `apps/web` | Website and panel (Next.js on Cloudflare) |
+| `apps/web` | Website and panel (Next.js), on [your own server](deploy/self-hosted/README.md) or Cloudflare |
 | `packages/trace-bridge` | The contract between the three, and the report builder |
 | `packages/trace-cli`, `skills/trace` | The TRACE CLI and `.trace` project memory, usable on their own. [CLI guide](packages/trace-cli/README.md) |
 
@@ -39,7 +39,7 @@ pnpm check        # format, lint, types, unit tests, build
 pnpm test:e2e     # browser tests; needs PostgreSQL, see playwright.config.ts
 ```
 
-The panel needs `TRACE_RELAY_URL`, `TRACE_PANEL_TOKEN` (the relay's `PANEL_TOKEN`) and `TRACE_PANEL_USERS`, a comma-separated list of GitHub logins. Without that list nobody gets in.
+The panel needs `TRACE_RELAY_URL`, `TRACE_PANEL_TOKEN` (the relay's `PANEL_TOKEN`) and `TRACE_PANEL_USERS`, a comma-separated list of GitHub logins. Without that list nobody gets in. Sign-in is GitHub, or one long `TRACE_ACCESS_KEY` for an installation without it.
 
 ## Know the limits
 

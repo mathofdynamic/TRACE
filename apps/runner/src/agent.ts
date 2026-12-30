@@ -28,6 +28,14 @@ export type AgentDriver = {
 /** The agent app could not be reached or refused for a reason that may pass. */
 export class AgentUnavailable extends Error {}
 
+/** The conversation was deleted in the agent app. Waiting will not bring it back. */
+export class ThreadGone extends Error {}
+
+const gone = /^Thread \S+ is no longer available|^The thread was not found/;
+
+export const failure = (message: string) =>
+  gone.test(message) ? new ThreadGone(message) : new AgentUnavailable(message);
+
 type Exec = (args: string[], input?: string) => Promise<string>;
 
 export const runT3: Exec = (args, input) =>
@@ -46,7 +54,7 @@ export const runT3: Exec = (args, input) =>
     child.on('close', (code) =>
       code === 0
         ? resolve(out)
-        : reject(new AgentUnavailable((err || out).trim().slice(0, 400) || `t3 exited ${code}`)),
+        : reject(failure((err || out).trim().slice(0, 400) || `t3 exited ${code}`)),
     );
     child.stdin.end(input ?? '');
   });

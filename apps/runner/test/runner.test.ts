@@ -3,7 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { BridgeTask, RunnerMessage } from '@trace/bridge';
-import { AgentUnavailable, readRun, type AgentDriver, type RunState } from '../src/agent.js';
+import {
+  AgentUnavailable,
+  failure,
+  readRun,
+  ThreadGone,
+  type AgentDriver,
+  type RunState,
+} from '../src/agent.js';
 import { Journal } from '../src/journal.js';
 import { parseResult } from '../src/prompt.js';
 import { areasOf, readWork, riskReasons, sharedFiles, type Change } from '../src/risk.js';
@@ -47,6 +54,8 @@ async function setup() {
     emitted,
     messages,
     starts: 0,
+    workspace: folder as string | null,
+    goneThreads: new Set<string>(),
     branches: [] as string[],
     replies: [] as Array<RunState | Error>,
     sendError: undefined as Error | undefined,
@@ -69,7 +78,10 @@ async function setup() {
       world.starts += 1;
       return started;
     },
-    send: async (threadId, message) => hand(threadId, message),
+    send: async (threadId, message) => {
+      if (world.goneThreads.has(threadId)) throw new ThreadGone('gone');
+      return hand(threadId, message);
+    },
     async check() {
       const next = world.replies.shift();
       if (!next) throw new Error('The test has no reply left');
@@ -78,7 +90,7 @@ async function setup() {
     },
     find: async (_thread, marker) => locate(marker),
     findStarted: async () => locate('[trace-task:1]'),
-    workspace: async () => folder,
+    workspace: async () => world.workspace,
   };
   const make = async () => {
     const journal = new Journal(join(folder, 'journal.json'));
@@ -94,7 +106,7 @@ async function setup() {
           token: 'runner-token-that-is-long-enough-1234',
           projects: {
             trace: {
-              path: folder,
+              path: '/project',
               provider: 'p',
               model: 'm',
               options: {},
@@ -213,6 +225,44 @@ describe('runner', () => {
     await w.runner.accept(task({ threadId: 'th-1', attempt: 1 }));
     expect(w.starts).toBe(1);
     expect(w.messages[1]).toContain('stopped midway');
+  });
+
+  it('stops waiting and says so when the conversation is deleted during a task', async () => {
+    w.replies.push({ state: 'working' }, new ThreadGone('gone'));
+    await w.runner.accept(task());
+    expect(last()).toMatchObject({ type: 'result', outcome: { status: 'failed' } });
+  });
+
+  it('starts a new conversation when the old one was deleted', async () => {
+    w.goneThreads.add('th-old');
+    w.replies.push(finished(done));
+    await w.runner.accept(task({ threadId: 'th-old' }));
+    expect(w.starts).toBe(1);
+    expect(w.emitted.find((m) => m.type === 'started')).toMatchObject({ threadId: 'th-1' });
+    expect(last()).toMatchObject({ outcome: { status: 'done' } });
+  });
+
+  it('never restarts a release whose conversation was deleted', async () => {
+    w.goneThreads.add('th-old');
+    await w.runner.accept(task({ id: 5, kind: 'ship', threadId: 'th-old' }));
+    expect(w.starts).toBe(0);
+    expect(last()).toMatchObject({ outcome: { status: 'failed', shipped: false } });
+  });
+
+  it('recognises a deleted conversation in what T3 says', () => {
+    expect(failure('Thread mcp:1 is no longer available. Thread ids belong')).toBeInstanceOf(
+      ThreadGone,
+    );
+    expect(failure('The thread was not found. Thread ids')).toBeInstanceOf(ThreadGone);
+    expect(failure('The server is not running')).toBeInstanceOf(AgentUnavailable);
+  });
+
+  it('asks for a confirmation while the separate folder is unknown, instead of judging the project folder', async () => {
+    w.workspace = null;
+    w.replies.push(finished(ready));
+    await w.runner.accept(task());
+    expect(last()).toMatchObject({ outcome: { status: 'confirm' } });
+    expect(w.threads.get('th-1')).toBeUndefined();
   });
 
   it('continues the same run after a restart', async () => {

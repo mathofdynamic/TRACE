@@ -1,8 +1,13 @@
 import type { Metadata } from 'next';
-import { safeAuthNext } from '@trace/auth';
+import { getAuthRuntimeStatus, safeAuthNext } from '@trace/auth';
+import { accessKey } from '../../../lib/access-key';
 import { requestLang } from '../../../lib/request-lang';
 import { Icon } from '../../../ui/icon';
 import { Focus } from '../_parts/focus';
+import { KeySignIn } from '../_parts/key-sign-in';
+
+// Which ways in exist depends on the server's settings, not on the build.
+export const dynamic = 'force-dynamic';
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await requestLang();
@@ -18,19 +23,29 @@ export default async function SignInPage({
   const query = await searchParams;
   const requested = Array.isArray(query.next) ? query.next[0] : query.next;
   const next = requested ? safeAuthNext(requested) : '/app';
+  const github = getAuthRuntimeStatus() === 'configured';
+  const key = accessKey() !== null;
   return (
     <Focus>
       <h1 className="h2">{t('ورود به پنل', 'Open your panel')}</h1>
       <p className="lead">
-        {t(
-          'با حساب گیت‌هابتان وارد شوید. فقط نام و ایمیل شما خوانده می‌شود.',
-          'Sign in with your GitHub account. Only your name and email are read.',
-        )}
+        {key
+          ? t('با لینک خصوصی یا کلیدی که دارید وارد شوید.', 'Use your private link or key.')
+          : t(
+              'با حساب گیت‌هابتان وارد شوید. فقط نام و ایمیل شما خوانده می‌شود.',
+              'Sign in with your GitHub account. Only your name and email are read.',
+            )}
       </p>
-      <a className="btn primary" href={`/api/auth/github?next=${encodeURIComponent(next)}`}>
-        <Icon name="github" />
-        {t('ادامه با گیت‌هاب', 'Continue with GitHub')}
-      </a>
+      {key && <KeySignIn next={next} />}
+      {(github || !key) && (
+        <a
+          className={`btn ${key ? 'plain' : 'primary'}`}
+          href={`/api/auth/github?next=${encodeURIComponent(next)}`}
+        >
+          <Icon name="github" />
+          {t('ادامه با گیت‌هاب', 'Continue with GitHub')}
+        </a>
+      )}
       <details className="more">
         <summary>{t('چه کسی می‌تواند وارد شود؟', 'Who can sign in?')}</summary>
         <p>

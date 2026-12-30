@@ -2251,3 +2251,11 @@
 - Registered the serving version `77140a78-c98c-4e04-be7e-df02624f198b` (source `cb20e953ed211a66a38db3bfcb82a6e8f1197ad2`) as rollback baseline from its release run 37461843091 and the independent protected inspection 37462368095.
 - Moved to Next.js 16.5.3, React 19.1.10, `@opennextjs/cloudflare` 1.21.2 and `wrangler` 4.160.1, because the 15.x release line is out of support. The adapter version matters: 1.20.2 builds with Next.js 16.5 but every page fails at run time. Webpack stays selected because the build relies on the `workerd` condition.
 - Accepted in a real Telegram group by the owner on 2026-12-30.
+
+## Website on the owner's server, and fixes from first real use (2026-12-30)
+
+- The website and panel run on the owner's own server behind nginx, with PostgreSQL and a certificate for the bare address, because there is no domain yet. Cloudflare only carries messages between Telegram and the runner. The protected Cloudflare release was started once and stopped at its first read (expired release key); nothing was deployed there.
+- Added sign-in with one long access key (`TRACE_ACCESS_KEY`, off when missing or shorter than 32 characters). A private link carries it after `#`, so it never reaches a server log.
+- The language addresses `/fa` and `/en` are now mapped in `next.config.ts`. The rewrite in the middleware became a request to the server itself behind an HTTPS proxy and failed there.
+- From the first real group: a conversation deleted in T3 left its task waiting forever and blocked the topic; the task now ends with an explanation and the next message starts a new conversation. The runner could note the project's own folder instead of the conversation's separate one, because T3 reports it a moment after the start, so change counts and the risk check looked at the wrong files; an unknown folder now counts as risky and is never replaced by the project's. GIFs without words are no longer tasks.
+- Validation: 43 relay and 31 runner tests, web unit tests, 15 browser tests; the live site opened in a browser on every page without errors; key guessing is limited; the other sites on the server still answered.

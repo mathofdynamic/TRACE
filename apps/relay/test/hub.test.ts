@@ -180,6 +180,20 @@ describe('topics and queue', () => {
     expect(t.tasks()[1]!.threadId).toBe('th-1');
   });
 
+  it('does not turn a GIF without words into work', async () => {
+    const gif = { file_id: 'g', file_name: 'x.gif.mp4', mime_type: 'video/mp4' };
+    await t.say('', { text: undefined, topic: 10, animation: gif, document: gif });
+    expect(t.tasks()).toEqual([]);
+    await t.say('', {
+      text: undefined,
+      caption: 'like this',
+      topic: 10,
+      animation: gif,
+      document: gif,
+    });
+    expect(t.tasks()).toHaveLength(1);
+  });
+
   it('leaves the bot’s own name out of the request', async () => {
     await t.say('@trace_agent_bot make the logo bigger', { topic: 10 });
     await t.say('ask @sara_bot_fan about it', { topic: 11 });
