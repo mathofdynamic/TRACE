@@ -29,7 +29,7 @@ memory without overwriting existing initialization. Keep runtime output under th
 repository's existing ignore policy. Dirty checkout analysis is exploratory only;
 never sync it as an authoritative committed record. `--with-ai` requires explicit configuration for the metadata-only review described below.
 
-Only when dashboard synchronization is intended, approve the normal device flow:
+TRACE no longer has a hosted dashboard; everything above works without one. The commands below only work with a server of your own that offers this API, given with `--server` or `TRACE_CLOUD_URL`. With one, approve the normal device flow:
 
 ```text
 trace login

@@ -11,6 +11,12 @@ export type TgFile = {
   mime_type?: string;
   file_size?: number;
 };
+export type TgSticker = TgFile & {
+  emoji?: string;
+  is_animated?: boolean;
+  is_video?: boolean;
+  thumbnail?: TgFile;
+};
 export type TgMessage = {
   message_id: number;
   message_thread_id?: number;
@@ -28,11 +34,16 @@ export type TgMessage = {
   video?: TgFile;
   audio?: TgFile;
   voice?: TgFile;
+  /** A round video message. */
+  video_note?: TgFile;
+  sticker?: TgSticker;
   migrate_to_chat_id?: number;
   forum_topic_created?: { name: string };
   forum_topic_edited?: { name?: string };
   /** In a topic, a message that answers nothing points to the message that opened the topic. */
-  reply_to_message?: { forum_topic_created?: { name: string } };
+  reply_to_message?: Omit<TgMessage, 'chat'>;
+  /** The part of the older message that was selected for the answer. */
+  quote?: { text: string };
 };
 export type TgCallback = { id: string; from: TgUser; data?: string; message?: TgMessage };
 export type TgUpdate = {
@@ -46,16 +57,39 @@ export type TgReply =
   | { ok: true; result: unknown }
   | { ok: false; code: number; description: string; retryAfterMs?: number };
 
-export type Telegram = (method: string, payload: Record<string, unknown>) => Promise<TgReply>;
+export type Telegram = (
+  method: string,
+  payload: Record<string, unknown>,
+  /** Uploads by field name. */
+  files?: Record<string, Uint8Array>,
+) => Promise<TgReply>;
+
+function form(payload: Record<string, unknown>, files: Record<string, Uint8Array>) {
+  const body = new FormData();
+  for (const [key, value] of Object.entries(payload))
+    if (value !== undefined)
+      body.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+  for (const [key, bytes] of Object.entries(files))
+    body.set(
+      key,
+      new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }),
+      `${key}.jpg`,
+    );
+  return body;
+}
 
 export function createTelegram(token: string, base = 'https://api.telegram.org'): Telegram {
-  return async (method, payload) => {
+  return async (method, payload, files) => {
     try {
       const response = await fetch(`${base}/bot${token}/${method}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15_000),
+        ...(files
+          ? { body: form(payload, files) }
+          : {
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            }),
+        signal: AbortSignal.timeout(files ? 60_000 : 15_000),
       });
       const body = (await response.json()) as {
         ok?: boolean;

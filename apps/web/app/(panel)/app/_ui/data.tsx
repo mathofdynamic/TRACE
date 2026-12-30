@@ -124,10 +124,15 @@ export function PanelProvider({
                   'سرور خاموش است. وقتی روشن شد دوباره امتحان کنید.',
                   'The server is offline. Try again when it is back.',
                 )
-              : t(
-                  'انجام نشد. اتصال را بررسی کنید و دوباره امتحان کنید.',
-                  'That didn’t work. Check the connection and try again.',
-                ),
+              : result.error === 'shipping'
+                ? t(
+                    'در حال انتشار است و وسط انتشار متوقف نمی‌شود.',
+                    'It is being released, and a release is not stopped halfway.',
+                  )
+                : t(
+                    'انجام نشد. اتصال را بررسی کنید و دوباره امتحان کنید.',
+                    'That didn’t work. Check the connection and try again.',
+                  ),
         );
       await refresh();
       return result;

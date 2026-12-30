@@ -36,13 +36,25 @@ const fa = {
   overlap: (title: string, files: string, more: number) =>
     `حواستان باشد: این کار و تاپیک «${title}» هر دو این فایل‌ها را تغییر داده‌اند:\n${files}${more ? `\nو ${more} فایل دیگر` : ''}`,
   viaPanel: (name: string, text: string) => `${name} از پنل:\n\n${text}`,
+  viaGeneral: (name: string, text: string) => `${name} از General:\n\n${text}`,
+  handed: (titles: string[]) =>
+    `به ${titles.map((title) => `«${title}»`).join('، ')} سپرده شد. ادامه و نتیجه همان‌جا می‌آید.`,
+  notHanded:
+    'نتوانستم این کار را به تاپیکش بسپارم. لطفاً آن را مستقیم در تاپیک همان پروژه بنویسید.',
+  stopped: (name: string | null, queued: number) =>
+    `${name ? `${name} این کار را متوقف کرد.` : 'این کار متوقف شد.'} چیزی منتشر نشد، ولی شاید تغییر نیمه‌کاره‌ای در پروژه مانده باشد. اگر ادامه یا برگشتش را می‌خواهید بنویسید.${queued ? `\n${queued} کار بعدی در صف است و شروع می‌شود. برای لغوشان /cancel را بفرستید.` : ''}`,
+  stopNothing: 'الان کاری در حال انجام نیست.',
+  stopShipping:
+    'این کار در حال انتشار است و وسط انتشار متوقف نمی‌شود، چون ممکن است سایت نیمه‌کاره بماند.',
+  stopFailed: 'نتوانستم متوقفش کنم. شاید همین الان تمام شده باشد. خودش چیزی را منتشر نمی‌کند.',
+  stopOffline: 'سرور الان در دسترس نیست، پس نمی‌توانم کار را متوقف کنم.',
   cancelled: (count: number) =>
     count
       ? `${count} کارِ در صف لغو شد.`
-      : 'کاری در صف نبود. کارِ در حال انجام را نمی‌توانم متوقف کنم.',
+      : 'کاری در صف نبود. برای توقف کارِ در حال انجام /stop را بفرستید.',
   status: (s: { online: boolean; active: string | null; queued: number; error: string | null }) =>
     `سرور: ${s.online ? 'وصل' : 'قطع'}\nدر حال انجام: ${s.active ?? 'هیچ'}\nدر صف: ${s.queued}${s.error ? `\nآخرین خطا: ${s.error}` : ''}`,
-  help: 'هر چه لازم دارید بنویسید، عکس هم می‌توانید بفرستید.\n/status وضعیت\n/cancel لغو کارهای در صف',
+  help: 'هر چه لازم دارید بنویسید. عکس، ویدیو، فایل و پیام صوتی هم می‌توانید بفرستید.\n/status وضعیت\n/stop توقف کار در حال انجام\n/cancel لغو کارهای در صف',
   from: (name: string, text: string) => `درخواست ${name}:\n\n${text}`,
 };
 
@@ -79,13 +91,26 @@ const en: typeof fa = {
   overlap: (title, files, more) =>
     `Heads up: this task and the topic “${title}” both changed these files:\n${files}${more ? `\nand ${more} more` : ''}`,
   viaPanel: (name, text) => `${name}, from the panel:\n\n${text}`,
+  viaGeneral: (name, text) => `${name}, from General:\n\n${text}`,
+  handed: (titles) =>
+    `Passed on to ${titles.map((title) => `“${title}”`).join(', ')}. Progress and the result appear there.`,
+  notHanded:
+    'I couldn’t pass this on to its topic. Please write it directly in that project’s topic.',
+  stopped: (name, queued) =>
+    `${name ? `${name} stopped this task.` : 'This task was stopped.'} Nothing was released, but half-finished changes may remain in the project. Write if you want them continued or undone.${queued ? `\n${queued} more in the queue will start now. Send /cancel to drop them.` : ''}`,
+  stopNothing: 'Nothing is running right now.',
+  stopShipping:
+    'This is being released, and a release is not stopped halfway because that could leave the site broken.',
+  stopFailed:
+    'I couldn’t stop it. Maybe it has just finished. It will not release anything by itself.',
+  stopOffline: 'The server is offline right now, so I can’t stop the task.',
   cancelled: (count) =>
     count
       ? `Cancelled ${count} queued task${count === 1 ? '' : 's'}.`
-      : 'Nothing was queued. I can’t stop a task that is already running.',
+      : 'Nothing was queued. Send /stop to stop the task that is running.',
   status: (s) =>
     `Server: ${s.online ? 'online' : 'offline'}\nRunning: ${s.active ?? 'nothing'}\nQueued: ${s.queued}${s.error ? `\nLast error: ${s.error}` : ''}`,
-  help: 'Write what you need; you can add images.\n/status current state\n/cancel drop queued tasks',
+  help: 'Write what you need. Images, videos, files and voice messages work too.\n/status current state\n/stop stop the running task\n/cancel drop queued tasks',
   from: (name, text) => `Request from ${name}:\n\n${text}`,
 };
 

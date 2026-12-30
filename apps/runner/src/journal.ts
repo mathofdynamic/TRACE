@@ -3,6 +3,11 @@ import { outcomeSchema } from '@trace/bridge';
 import { z } from 'zod';
 import { writePrivate } from './config.js';
 
+const snapshotSchema = z.object({
+  commit: z.string(),
+  untracked: z.record(z.string(), z.string()),
+});
+
 const entrySchema = z.object({
   threadId: z.string().optional(),
   link: z.string().optional(),
@@ -13,7 +18,11 @@ const entrySchema = z.object({
   /** The agent has already been told to ship. */
   shipping: z.boolean().optional(),
   /** How a shared folder looked before this task, to tell its changes from older ones. */
-  since: z.object({ commit: z.string(), untracked: z.record(z.string(), z.string()) }).optional(),
+  since: snapshotSchema.optional(),
+  /** The same for projects that work in several repositories, by folder. */
+  sinceEach: z.record(z.string(), snapshotSchema).optional(),
+  /** Somebody asked to stop it, and the agent has let go. */
+  stopped: z.boolean().optional(),
   /** A previous attempt stopped midway. */
   interrupted: z.boolean().optional(),
   outcome: outcomeSchema.optional(),

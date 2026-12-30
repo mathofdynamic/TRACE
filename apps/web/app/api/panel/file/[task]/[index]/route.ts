@@ -17,10 +17,14 @@ export async function GET(
   const { refusal } = await refusePanel(request.headers);
   if (refusal) return refusal;
   const { task, index } = await params;
-  if (!/^\d+$/.test(task) || !/^\d+$/.test(index)) return new Response(null, { status: 404 });
+  // `r0` is the first picture of the result, `0` the first file of the request.
+  const place = /^(r?)(\d{1,2})$/.exec(index);
+  if (!/^\d+$/.test(task) || !place) return new Response(null, { status: 404 });
   try {
     const bytes = new Uint8Array(
-      await (await relayFetch(`/panel/files/${task}/${index}`)).arrayBuffer(),
+      await (
+        await relayFetch(`/panel/${place[1] ? 'shots' : 'files'}/${task}/${place[2]}`)
+      ).arrayBuffer(),
     );
     const type = imageType(bytes);
     if (!type) return new Response(null, { status: 415 });

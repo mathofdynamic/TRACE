@@ -3,11 +3,13 @@ import {
   buildReport,
   dayOf,
   eachTopic,
+  maxPictures,
   minuteOfDay,
   reportText,
   retryDelayMs,
   startOfDay,
   taskLifetimeMs,
+  type BoardTopic,
   type BridgeTask,
   type Facts,
   type Lang,
@@ -17,8 +19,10 @@ import {
   type PanelState,
   type PanelTask,
   type PanelTopic,
+  type Quoted,
   type RelayMessage,
   type RunnerMessage,
+  type TaskFile,
   type TaskKind,
   type TaskState,
 } from '@trace/bridge';
@@ -33,7 +37,7 @@ import {
 } from './telegram.js';
 import { langOf, say } from './text.js';
 
-export type SqlValue = string | number | null;
+export type SqlValue = string | number | null | Uint8Array;
 export type Sql = <T>(query: string, ...params: SqlValue[]) => T[];
 
 export type HubDeps = {
@@ -52,7 +56,7 @@ export type HubDeps = {
 
 type State = TaskState;
 
-type StoredFile = { fileId: string; name: string; mime?: string; size?: number; voice?: boolean };
+type StoredFile = Omit<TaskFile, 'index'> & { fileId: string; voice?: boolean };
 type TaskRow = {
   id: number;
   chat_id: number;
@@ -79,7 +83,13 @@ type TaskRow = {
   finished_at: number | null;
   outcome: string | null;
   confirmed_by: string | null;
+  /** The older message this one answers, as JSON. */
+  reply: string | null;
+  /** Pictures of the result as Telegram keeps them, once they were sent. */
+  shots: string | null;
+  stopped_by: string | null;
 };
+type Shot = { fileId?: string; caption: string };
 type GroupRow = {
   chat_id: number;
   project: string;
@@ -121,6 +131,7 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS overlaps (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT NOT NULL, task_a INTEGER NOT NULL, task_b INTEGER NOT NULL, files TEXT NOT NULL, total INTEGER NOT NULL, UNIQUE (task_a, task_b))`,
   `CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS shots (task_id INTEGER NOT NULL, place INTEGER NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, place))`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
 ];
 
@@ -128,6 +139,9 @@ const schema = [
 const addedColumns: Array<[table: string, column: string, type: string]> = [
   ['tasks', 'started_at', 'INTEGER'],
   ['tasks', 'confirmed_by', 'TEXT'],
+  ['tasks', 'reply', 'TEXT'],
+  ['tasks', 'shots', 'TEXT'],
+  ['tasks', 'stopped_by', 'TEXT'],
   ['topics', 'own', 'INTEGER NOT NULL DEFAULT 0'],
   ['topics', 'project', 'TEXT'],
   ['groups', 'report_on', 'INTEGER NOT NULL DEFAULT 1'],
@@ -171,6 +185,22 @@ export class Hub {
   file(taskId: number, index: number): StoredFile | undefined {
     const row = this.task(taskId);
     return row ? (JSON.parse(row.files) as StoredFile[])[index] : undefined;
+  }
+
+  /** Telegram's own copy of a picture of the result. */
+  shot(taskId: number, place: number): string | undefined {
+    const shots = this.task(taskId)?.shots;
+    return shots ? (JSON.parse(shots) as Shot[])[place]?.fileId : undefined;
+  }
+
+  /** Keeps a picture until the result it belongs to arrives and can be sent. */
+  saveShot(taskId: number, place: number, data: Uint8Array) {
+    const { sql, now } = this.deps;
+    const task = this.task(taskId);
+    if (!task || !['sent', 'running'].includes(task.state) || place >= maxPictures) return false;
+    sql('DELETE FROM shots WHERE at < ?', now() - taskLifetimeMs);
+    sql('INSERT OR REPLACE INTO shots VALUES (?, ?, ?, ?)', taskId, place, data, now());
+    return true;
   }
 
   async handleUpdate(update: TgUpdate) {
@@ -230,6 +260,9 @@ export class Hub {
         task.id,
       );
       if (attempts === 1) await this.post(task, say[task.lang].retrying);
+    } else if (message.type === 'stop_refused' && task && active) {
+      const text = say[task.lang];
+      await this.post(task, message.reason === 'shipping' ? text.stopShipping : text.stopFailed);
     } else if (message.type === 'overlap' && task) {
       await this.onOverlap(task, message);
     } else if (message.type === 'result') {
@@ -269,9 +302,9 @@ export class Hub {
 
   /** In a group without one project, learns the topic's name. True when it has a project. */
   private async known(message: TgMessage, topicId: number, lang: Lang) {
-    if (!topicId) return false; // General stays a place to talk.
     const chatId = message.chat.id;
     const topic = this.topic(chatId, topicId);
+    if (!topicId) return Boolean(topic?.project); // Silent until the owner connects General.
     const name =
       message.forum_topic_edited?.name ??
       message.forum_topic_created?.name ??
@@ -314,8 +347,10 @@ export class Hub {
 
     const text = withoutMention(message.text ?? message.caption ?? '');
     const topicId = message.is_topic_message ? (message.message_thread_id ?? 0) : 0;
-    const command = /^\/(pair|status|cancel|help|start)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
-    const lang = langOf(text);
+    const command = /^\/(pair|status|stop|cancel|help|start)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(
+      text,
+    );
+    const lang = langOf(text, this.lastLang(chatId));
     const answer = (body: string) =>
       this.send(chatId, topicId, body, { replyTo: message.message_id });
 
@@ -331,7 +366,20 @@ export class Hub {
     if (command) {
       const name = command[1]!.toLowerCase();
       if (name === 'status') await answer(this.status(chatId, topicId));
-      else if (name === 'cancel') {
+      else if (name === 'stop') {
+        const task = sql<TaskRow>(
+          `SELECT * FROM tasks WHERE chat_id = ? AND topic_id = ? AND state IN ('sent', 'running') LIMIT 1`,
+          chatId,
+          topicId,
+        )[0];
+        const text = say[task?.lang ?? 'fa'];
+        const problem = task
+          ? this.stop(task, displayName(message.from, message.sender_chat))
+          : 'nothing';
+        if (problem === 'nothing') await answer(text.stopNothing);
+        else if (problem === 'offline') await answer(text.stopOffline);
+        else if (problem === 'shipping') await answer(text.stopShipping);
+      } else if (name === 'cancel') {
         const dropped = sql<{ id: number }>(
           `UPDATE tasks SET state = 'cancelled', finished_at = ? WHERE chat_id = ? AND topic_id = ? AND needs_topic = 0 AND state IN ('collecting', 'queued') AND kind = 'request' RETURNING id`,
           now(),
@@ -343,12 +391,18 @@ export class Hub {
       return;
     }
 
-    if (message.animation && !text) return; // A GIF is a reaction, like a sticker.
-    const files = collectFiles(message);
+    const quoted = this.quotedBy(message);
+    const files = [...collectFiles(message), ...quoted.files];
     const usable = files.filter((file) => (file.size ?? 0) <= maxFileBytes);
-    const tooBig = files.find((file) => (file.size ?? 0) > maxFileBytes);
+    const tooBig = files.find((file) => !file.quoted && (file.size ?? 0) > maxFileBytes);
     if (tooBig) await answer(say[lang].fileTooBig(tooBig.name));
-    if (!text && !usable.length) return; // Joins, pins, stickers and similar.
+    // A sticker says as much as its emoji; the picture goes along.
+    const said = text || (message.sticker ? (message.sticker.emoji ?? '') : '');
+    if (!said && usable.every((file) => file.quoted)) return; // Joins, pins and similar.
+    // A group with one project gives every new request its own topic; otherwise General answers.
+    const opensTopic = message.chat.is_forum && !topicId && group.project !== eachTopic;
+    // A reaction is part of a conversation, but not a reason to open one.
+    if (opensTopic && !text && usable.every((file) => file.kind || file.quoted)) return;
 
     // Photos sent together arrive as separate messages; they are one request.
     const album = message.media_group_id
@@ -366,28 +420,68 @@ export class Hub {
         'UPDATE tasks SET files = ?, text = ?, lang = ?, next_at = ? WHERE id = ?',
         JSON.stringify([...known, ...fresh]),
         joined,
-        langOf(joined),
+        langOf(joined, album.lang),
         now() + albumWaitMs,
         album.id,
       );
       return;
     }
     sql(
-      `INSERT OR IGNORE INTO tasks (chat_id, topic_id, needs_topic, message_id, reply_id, media_group, kind, author, text, lang, files, state, next_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'request', ?, ?, ?, ?, 'collecting', ?, ?)`,
+      `INSERT OR IGNORE INTO tasks (chat_id, topic_id, needs_topic, message_id, reply_id, media_group, kind, author, text, lang, files, reply, state, next_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'request', ?, ?, ?, ?, ?, 'collecting', ?, ?)`,
       chatId,
       topicId,
-      message.chat.is_forum && !topicId ? 1 : 0,
+      opensTopic ? 1 : 0,
       message.message_id,
-      message.chat.is_forum && !topicId ? null : message.message_id,
+      opensTopic ? null : message.message_id,
       message.media_group_id ?? null,
       displayName(message.from, message.sender_chat),
-      text,
+      said,
       lang,
       JSON.stringify(usable),
+      quoted.reply ? JSON.stringify(quoted.reply) : null,
       message.media_group_id ? now() + albumWaitMs : now(),
       now(),
     );
+  }
+
+  /** The language people last wrote in, for messages without words. */
+  private lastLang(chatId: number, before = Number.MAX_SAFE_INTEGER) {
+    return this.deps.sql<{ lang: Lang }>(
+      `SELECT lang FROM tasks WHERE chat_id = ? AND id < ? AND text <> '' ORDER BY id DESC LIMIT 1`,
+      chatId,
+      before,
+    )[0]?.lang;
+  }
+
+  /** What an answer points to. Without it, "change this one" means nothing to the agent. */
+  private quotedBy(message: TgMessage): { reply?: Quoted; files: StoredFile[] } {
+    const older = message.reply_to_message;
+    // A message that answers nothing still points to the one that opened its topic.
+    if (!older || older.forum_topic_created) return { files: [] };
+    const files = collectFiles(older).filter((file) => !file.voice);
+    // A voice message was turned into text when it arrived.
+    const heard = older.voice
+      ? this.deps.sql<{ text: string }>(
+          'SELECT text FROM tasks WHERE chat_id = ? AND message_id = ?',
+          message.chat.id,
+          older.message_id,
+        )[0]?.text
+      : undefined;
+    const whole =
+      older.text ??
+      older.caption ??
+      heard ??
+      (older.voice ? '(voice message)' : (older.sticker?.emoji ?? ''));
+    const part = message.quote?.text;
+    const text = part && part !== whole ? `${part}\n\n(from: ${whole})` : whole;
+    return {
+      reply: {
+        author: displayName(older.from, older.sender_chat),
+        text: text.slice(0, 4_000),
+      },
+      files: files.map((file) => ({ ...file, quoted: true })),
+    };
   }
 
   /** An edit counts as long as the agent has not received the message. */
@@ -397,7 +491,7 @@ export class Hub {
     this.deps.sql(
       `UPDATE tasks SET text = ?, lang = ? WHERE chat_id = ? AND message_id = ? AND state IN ('collecting', 'queued') AND attempts = 0`,
       text,
-      langOf(text),
+      langOf(text, this.lastLang(message.chat.id)),
       message.chat.id,
       message.message_id,
     );
@@ -422,6 +516,14 @@ export class Hub {
       now(),
     );
     await answer(match.project === eachTopic ? say.fa.pairedEach : say.fa.paired(match.project));
+  }
+
+  /** Asks the server to end the running work. Null when it was asked; the answer comes later. */
+  private stop(task: TaskRow, name: string): 'shipping' | 'offline' | null {
+    if (task.kind !== 'request') return 'shipping';
+    if (!this.deps.sendToRunner({ type: 'stop', taskId: task.id })) return 'offline';
+    this.deps.sql('UPDATE tasks SET stopped_by = ? WHERE id = ?', name, task.id);
+    return null;
   }
 
   private status(chatId: number, topicId: number) {
@@ -491,7 +593,11 @@ export class Hub {
     const { sql, now } = this.deps;
     const text = say[task.lang];
     const state: State =
-      outcome.status === 'confirm' ? 'confirm' : outcome.status === 'failed' ? 'failed' : 'done';
+      outcome.status === 'confirm' || outcome.status === 'failed'
+        ? outcome.status
+        : outcome.status === 'stopped'
+          ? 'cancelled'
+          : 'done';
     // Stored before anything is sent, so a repeated result cannot post twice.
     sql(
       'UPDATE tasks SET state = ?, outcome = ?, finished_at = ? WHERE id = ?',
@@ -500,16 +606,42 @@ export class Hub {
       now(),
       task.id,
     );
+    if (outcome.status === 'stopped') {
+      sql('DELETE FROM shots WHERE task_id = ?', task.id);
+      const [{ count } = { count: 0 }] = sql<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM tasks WHERE chat_id = ? AND topic_id = ? AND state = 'queued'`,
+        task.chat_id,
+        task.topic_id,
+      );
+      await this.post(task, text.stopped(task.stopped_by, count));
+      return;
+    }
+    const handed = this.handOver(task, outcome);
     await this.rename(task, outcome.title);
     const blocks = [
       outcome.status === 'failed' ? text.failed : '',
       outcome.message,
+      handed.length ? text.handed(handed.map((topic) => topic.title)) : '',
+      handed.length < (outcome.handoffs?.length ?? 0) ? text.notHanded : '',
       outcome.links.filter((link) => !outcome.message.includes(link)).join('\n'),
       state === 'confirm' ? text.confirmAsk : '',
       state === 'confirm' && outcome.reasons.length
         ? `${text.reasons}\n${outcome.reasons.map((reason) => `• ${reason}`).join('\n')}`
         : '',
     ];
+    // Before the text, so the buttons stay the last thing in the topic.
+    if (outcome.images?.length)
+      await this.deliver('pictures', {
+        task: task.id,
+        captions: outcome.images.map((image) => image.caption ?? ''),
+        chat_id: task.chat_id,
+        ...(task.topic_id ? { message_thread_id: task.topic_id } : {}),
+        ...(task.reply_id
+          ? {
+              reply_parameters: { message_id: task.reply_id, allow_sending_without_reply: true },
+            }
+          : {}),
+      });
     await this.post(
       task,
       blocks.filter(Boolean).join('\n\n'),
@@ -525,6 +657,78 @@ export class Hub {
         : undefined,
     );
     await this.react(task, state === 'failed' ? '👎' : outcome.status === 'done' ? '👍' : '🤔');
+    for (const { topic, text: request } of handed)
+      await this.send(task.chat_id, topic.topic_id, text.viaGeneral(task.author, request), {});
+  }
+
+  /**
+   * General changes nothing itself: work becomes an ordinary task of the topic it belongs to, with
+   * that topic's queue and confirmations. Only from General, and only to its own group.
+   */
+  private handOver(task: TaskRow, outcome: Outcome) {
+    const { sql, now } = this.deps;
+    if (task.topic_id !== 0 || this.group(task.chat_id)?.project !== eachTopic) return [];
+    return (outcome.handoffs ?? []).flatMap(({ topicId, text }) => {
+      const topic = topicId ? this.topic(task.chat_id, topicId) : undefined;
+      if (!topic?.project) return [];
+      sql(
+        `INSERT INTO tasks (chat_id, topic_id, kind, author, text, lang, files, reply, state, next_at, created_at)
+         VALUES (?, ?, 'request', ?, ?, ?, ?, ?, 'collecting', ?, ?)`,
+        task.chat_id,
+        topicId,
+        task.author,
+        text,
+        task.lang,
+        task.files,
+        task.reply,
+        now(),
+        now(),
+      );
+      return [{ topic, title: topic.title, text }];
+    });
+  }
+
+  /** The state of every connected topic, so General can say what is going on. */
+  private board(chatId: number): BoardTopic[] {
+    const { sql } = this.deps;
+    const gist = (text: string, length = 160) => {
+      const line = text.replace(/\s+/g, ' ').trim();
+      return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+    };
+    return sql<TopicRow>(
+      'SELECT * FROM topics WHERE chat_id = ? AND topic_id > 0 AND project IS NOT NULL ORDER BY topic_id LIMIT 200',
+      chatId,
+    ).map((topic) => {
+      const open = sql<TaskRow>(
+        `SELECT * FROM tasks WHERE chat_id = ? AND topic_id = ? AND state IN ('collecting', 'queued', 'sent', 'running', 'confirm') ORDER BY id`,
+        chatId,
+        topic.topic_id,
+      );
+      const running = open.find((task) => task.state === 'sent' || task.state === 'running');
+      const waiting = open.find((task) => task.state === 'confirm');
+      return {
+        topicId: topic.topic_id,
+        title: topic.title.slice(0, 128),
+        project: topic.project!,
+        running: running ? gist(running.text) : null,
+        queued: open.filter((task) => task.state === 'collecting' || task.state === 'queued')
+          .length,
+        waiting: waiting ? gist(waiting.text) : null,
+        recent: sql<TaskRow>(
+          `SELECT * FROM tasks WHERE chat_id = ? AND topic_id = ? AND state IN ('done', 'failed') AND outcome IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 2`,
+          chatId,
+          topic.topic_id,
+        ).map((task) => {
+          const outcome = JSON.parse(task.outcome!) as Outcome;
+          return {
+            text: gist(task.text),
+            status: outcome.shipped ? 'shipped' : outcome.status,
+            message: gist(outcome.message, 300),
+            at: task.finished_at ?? task.created_at,
+          };
+        }),
+      };
+    });
   }
 
   private async step() {
@@ -650,11 +854,7 @@ export class Hub {
     const voice = files.find((file) => file.voice);
     if (!voice || task.text) return true;
     // Without a hint the model writes Persian speech in Latin letters.
-    const spoken = sql<{ lang: Lang }>(
-      `SELECT lang FROM tasks WHERE chat_id = ? AND id < ? AND text <> '' ORDER BY id DESC LIMIT 1`,
-      task.chat_id,
-      task.id,
-    )[0]?.lang;
+    const spoken = this.lastLang(task.chat_id, task.id);
     const heard = (await transcribe(voice.fileId, spoken ?? 'fa'))?.trim();
     if (!heard) {
       sql(`UPDATE tasks SET state = 'cancelled', finished_at = ? WHERE id = ?`, now(), task.id);
@@ -794,8 +994,12 @@ export class Hub {
       if (group.reported_day === day || minuteOfDay(now(), timeZone) < group.report_at) continue;
       sql('UPDATE groups SET reported_day = ? WHERE chat_id = ?', day, group.chat_id);
       const from = startOfDay(day, timeZone);
+      // Talk in General is not work; what came out of it is counted in its topic.
+      const talk = group.project === eachTopic ? 0 : null;
       const report = buildReport(
-        this.topicsBetween(from, now() + 1, group.chat_id),
+        this.topicsBetween(from, now() + 1, group.chat_id).filter(
+          (topic) => topic.topicId !== talk,
+        ),
         from,
         now() + 1,
       );
@@ -843,10 +1047,17 @@ export class Hub {
         reportAt: group.report_at,
         topics:
           group.project === eachTopic
-            ? sql<TopicRow>(
-                'SELECT * FROM topics WHERE chat_id = ? AND topic_id > 0 ORDER BY topic_id',
-                group.chat_id,
-              ).map(({ topic_id, title, project }) => ({ topicId: topic_id, title, project }))
+            ? [
+                {
+                  topicId: 0,
+                  title: 'General',
+                  project: this.topic(group.chat_id, 0)?.project ?? null,
+                },
+                ...sql<TopicRow>(
+                  'SELECT * FROM topics WHERE chat_id = ? AND topic_id > 0 ORDER BY topic_id',
+                  group.chat_id,
+                ).map(({ topic_id, title, project }) => ({ topicId: topic_id, title, project })),
+              ]
             : [],
       })),
       topics: this.topicsBetween(from, now() + 1),
@@ -914,7 +1125,7 @@ export class Hub {
            project = excluded.project`,
         action.chatId,
         action.topicId,
-        action.title ?? `#${action.topicId}`,
+        action.title ?? (action.topicId ? `#${action.topicId}` : 'General'),
         action.project,
         action.title ?? null,
       );
@@ -980,6 +1191,11 @@ export class Hub {
     }
     const task = this.task(action.taskId);
     if (!task) return gone;
+    if (action.type === 'stop') {
+      if (task.state !== 'sent' && task.state !== 'running') return gone;
+      const problem = this.stop(task, action.by);
+      return problem ? { ok: false, error: problem } : done;
+    }
     if (action.type === 'confirm' || action.type === 'decline') {
       if (task.state !== 'confirm') return gone;
       await this.decide(task, action.type === 'confirm', action.by);
@@ -1041,7 +1257,18 @@ export class Hub {
       lang: row.lang,
       files: (JSON.parse(row.files) as StoredFile[])
         .slice(0, 20)
-        .map(({ name, mime, size }, index) => ({ index, name, mime, size })),
+        .map(({ name, mime, size, kind, quoted }, index) => ({
+          index,
+          name,
+          mime,
+          size,
+          kind,
+          quoted,
+        })),
+      ...(row.reply ? { reply: JSON.parse(row.reply) as Quoted } : {}),
+      ...(row.topic_id === 0 && this.group(row.chat_id)?.project === eachTopic
+        ? { board: this.board(row.chat_id) }
+        : {}),
       attempt: row.attempts,
     };
   }
@@ -1088,11 +1315,59 @@ export class Hub {
       .then(() => undefined);
   }
 
+  /** One request to Telegram. Pictures wait in the database, because the outbox only holds text. */
+  private async call(method: string, payload: Record<string, unknown>) {
+    const { sql, telegram } = this.deps;
+    if (method !== 'pictures') return telegram(method, payload);
+    const { task, captions, ...place } = payload as { task: number; captions: string[] };
+    const shots = sql<{ place: number; data: ArrayBuffer | Uint8Array }>(
+      'SELECT place, data FROM shots WHERE task_id = ? ORDER BY place',
+      task,
+    ).map((row) => ({ caption: captions[row.place] ?? '', data: new Uint8Array(row.data) }));
+    if (!shots.length) return { ok: true, result: null } as const;
+    const caption = (shot: { caption: string }) => (shot.caption ? { caption: shot.caption } : {});
+    const reply =
+      shots.length === 1
+        ? await telegram(
+            'sendPhoto',
+            { ...place, ...caption(shots[0]!) },
+            { photo: shots[0]!.data },
+          )
+        : await telegram(
+            'sendMediaGroup',
+            {
+              ...place,
+              media: shots.map((shot, i) => ({
+                type: 'photo',
+                media: `attach://shot${i}`,
+                ...caption(shot),
+              })),
+            },
+            Object.fromEntries(shots.map((shot, i) => [`shot${i}`, shot.data])),
+          );
+    if (isTemporary(reply)) return reply;
+    if (reply.ok) {
+      const sent = [reply.result].flat() as TgMessage[];
+      sql(
+        'UPDATE tasks SET shots = ? WHERE id = ?',
+        JSON.stringify(
+          shots.map((shot, i) => ({
+            fileId: sent[i]?.photo?.at(-1)?.file_id,
+            caption: shot.caption,
+          })),
+        ),
+        task,
+      );
+    }
+    sql('DELETE FROM shots WHERE task_id = ?', task);
+    return reply;
+  }
+
   /** Sends now, or keeps the message for later when Telegram is temporarily unavailable. */
   private async deliver(method: string, payload: Record<string, unknown>) {
-    const { sql, now, telegram } = this.deps;
+    const { sql, now } = this.deps;
     const backlog = sql('SELECT id FROM outbox LIMIT 1').length > 0;
-    const reply = backlog ? undefined : await telegram(method, payload);
+    const reply = backlog ? undefined : await this.call(method, payload);
     if (reply && !isTemporary(reply)) return;
     const wait = reply && !reply.ok ? (reply.retryAfterMs ?? 5_000) : 0;
     sql(
@@ -1104,7 +1379,7 @@ export class Hub {
   }
 
   private async flushOutbox() {
-    const { sql, now, telegram } = this.deps;
+    const { sql, now } = this.deps;
     for (;;) {
       const item = sql<{
         id: number;
@@ -1114,7 +1389,7 @@ export class Hub {
         next_at: number;
       }>('SELECT * FROM outbox ORDER BY id LIMIT 1')[0];
       if (!item || item.next_at > now()) return;
-      const reply = await telegram(item.method, JSON.parse(item.payload));
+      const reply = await this.call(item.method, JSON.parse(item.payload));
       if (isTemporary(reply) && item.attempts < 200) {
         const wait = !reply.ok && reply.retryAfterMs ? reply.retryAfterMs : 30_000;
         sql(
@@ -1152,13 +1427,14 @@ function toPanelTask(row: TaskRow): PanelTask {
       name,
       image: Boolean(mime?.startsWith('image/')),
     })),
+    images: row.shots ? (JSON.parse(row.shots) as Shot[]).map((shot) => shot.caption) : [],
     createdAt: row.created_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
   };
 }
 
-function collectFiles(message: TgMessage): StoredFile[] {
+function collectFiles(message: Omit<TgMessage, 'chat'>): StoredFile[] {
   const files: StoredFile[] = [];
   const photo = message.photo?.at(-1); // Telegram lists sizes from small to large.
   if (photo)
@@ -1168,17 +1444,29 @@ function collectFiles(message: TgMessage): StoredFile[] {
       mime: 'image/jpeg',
       size: photo.file_size,
     });
+  const { sticker } = message;
+  // The moving kind made of drawing commands cannot be opened as a picture; its preview can.
+  const picture = sticker?.is_animated ? sticker.thumbnail : sticker;
+  if (picture)
+    files.push({
+      fileId: picture.file_id,
+      name: `sticker-${message.message_id}.${sticker?.is_video ? 'webm' : 'webp'}`,
+      mime: sticker?.is_video ? 'video/webm' : 'image/webp',
+      size: picture.file_size,
+      kind: 'sticker',
+    });
   for (const [kind, file] of [
-    ['file', message.document],
-    ['video', message.video],
+    [message.animation ? 'gif' : 'file', message.document ?? message.animation],
+    ['video', message.video ?? message.video_note],
     ['audio', message.audio],
   ] as const)
     if (file)
       files.push({
         fileId: file.file_id,
         name: (file.file_name ?? `${kind}-${message.message_id}`).slice(0, 200),
-        mime: file.mime_type,
+        mime: file.mime_type ?? (kind === 'video' ? 'video/mp4' : undefined),
         size: file.file_size,
+        ...(kind === 'gif' ? { kind } : {}),
       });
   if (message.voice)
     files.push({

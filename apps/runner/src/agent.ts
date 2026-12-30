@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ProjectConfig } from './config.js';
+import { stopRun } from './stop.js';
 
 export type RunState =
   | { state: 'working' }
@@ -23,6 +24,8 @@ export type AgentDriver = {
   find(threadId: string, marker: string): Promise<Started | null>;
   findStarted(project: ProjectConfig, title: string): Promise<Started | null>;
   workspace(threadId: string): Promise<string | null>;
+  /** Ends one run and nothing else in its conversation. False when there was nothing to end. */
+  stop(threadId: string, runId: string): Promise<boolean>;
   /** The conversation waits for its owner; a message now would count as the answer. */
   asking(threadId: string): Promise<boolean>;
 };
@@ -145,6 +148,7 @@ export function createT3Driver(exec: Exec = runT3): AgentDriver {
     async workspace(threadId) {
       return (await show(threadId, 1)).thread.worktreePath;
     },
+    stop: (threadId, runId) => stopRun(exec, threadId, runId),
     async asking(threadId) {
       return Boolean((await show(threadId, 1)).thread.pendingRequestCount);
     },

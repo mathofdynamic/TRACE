@@ -20,6 +20,16 @@ const projectSchema = z.object({
   threadId: z.string().min(1).optional(),
   /** What part of that conversation this is, in a few words for the agent. */
   scope: z.string().max(300).optional(),
+  /**
+   * The repositories the work really happens in, when that is not the project's own folder. They
+   * are what the risk check looks at. Only together with `threadId`.
+   */
+  folders: z.array(z.string().min(1)).max(10).optional(),
+  /**
+   * This is General: it answers questions about every other project and passes work on to their
+   * topics. Its folder is only a place to sit in; the guard keeps it from changing anything.
+   */
+  desk: z.boolean().optional(),
 });
 export type ProjectConfig = z.infer<typeof projectSchema>;
 
@@ -37,6 +47,8 @@ export const configSchema = z.object({
       options: z.record(z.string(), z.string()).default({}),
     })
     .default({ provider: 'claudeAgent', model: 'claude-opus-5-6', options: { effort: 'high' } }),
+  /** For looking at videos and GIFs. Without it the agent is told that it cannot see them. */
+  ffmpeg: z.string().min(1).default('ffmpeg'),
   maxParallel: z.number().int().min(1).max(10).default(3),
   projects: z.record(z.string().regex(/^[\w.-]{1,80}$/), projectSchema),
 });

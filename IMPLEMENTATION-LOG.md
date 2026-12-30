@@ -2284,3 +2284,35 @@
 - Topics that share a conversation take turns, and a waiting confirmation holds all of them.
 - Accepted live with 16 topics: each existing conversation introduced its project in its own topic.
 - Verification: 50 relay, 38 runner and 5 contract tests, 15 browser tests, lint and types.
+
+### An assistant in General, stickers, videos and quoted messages
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-30
+- General can have an assistant that answers every message, knows the state of all topics and passes
+  work on to them. That work follows the topic's own queue and confirmations.
+- Everyone in the group can talk to it, so its limits are enforced and not only written down: a guard
+  is asked before every tool call and allows reading the configured projects and the public web.
+- Stickers and GIFs without words are chat; before, they were ignored. Videos and GIFs reach the agent as
+  still pictures, without sound. An answer to an older message carries that message along.
+- Tried with real agents and a real Telegram sticker outside the group: a status question, work for a
+  topic, an unclear request, a request for access details and attempts to get around the limits.
+- Verification: 57 relay, 49 runner and 5 contract tests, 520 web unit tests, 15 browser tests, lint and types.
+
+### Pictures of the result, stopping a task, and the end of the hosted dashboard
+
+- Status: Live on the relay, the runner and the own server. The CLI change is not released as a new version.
+- Date: 2026-12-30
+- Agents add pictures of their result; they appear in the topic before the answer and in the panel.
+- `/stop` and a button in the panel end the running task, but never a release.
+- The first real change asked for a confirmation because its conversation sits in an almost empty folder
+  while the work happens in another repository. Projects can now name those repositories (`folders`), and
+  the check looks there.
+- The CLI has no default server any more. The hosted dashboard is switched off, and the page that approved
+  a sign-in and the views of synchronized records went with the old interface. Local commands, previews
+  included, work as before; `login`, `connect` and `sync` explain it instead of calling a dead address.
+- Accepted live: a person's voice message became a task, was confirmed in Telegram and logged in KarChin
+  by the agent; four pictures arrived in a real topic; a running command in T3 ended five seconds after
+  the request to stop.
+- Verification: 65 relay, 62 runner, 5 contract, 132 CLI and 520 web unit tests, 16 browser tests, lint
+  and types.

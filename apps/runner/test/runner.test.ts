@@ -11,16 +11,19 @@ import {
   type AgentDriver,
   type RunState,
 } from '../src/agent.js';
+import { guardSettings, plainWords, refuse } from '../src/guard.js';
 import { Journal } from '../src/journal.js';
+import { isMoving, jpegSize } from '../src/media.js';
 import { parseResult } from '../src/prompt.js';
 import { areasOf, readWork, riskReasons, sharedFiles, snapshot, type Change } from '../src/risk.js';
 import { Runner } from '../src/runner.js';
 import { scrub } from '../src/scrub.js';
+import { stopRun } from '../src/stop.js';
 import { Threads } from '../src/threads.js';
 import { enableProject, findCandidates, shortName } from '../src/projects.js';
 import { configSchema } from '../src/config.js';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 
 const block = (value: object) =>
   `Work done.\n\n\`\`\`trace-result\n${JSON.stringify(value)}\n\`\`\``;
@@ -63,6 +66,14 @@ async function setup() {
     otherChanges: [] as Change[],
     asking: false,
     sinces: [] as unknown[],
+    places: [] as string[],
+    bytes: new TextEncoder().encode('image'),
+    stills: undefined as undefined | Error,
+    uploads: [] as Array<[number, number, string]>,
+    uploadError: undefined as Error | undefined,
+    stops: [] as string[],
+    stopWorks: true,
+    onCheck: undefined as undefined | (() => Promise<void> | void),
   };
   const hand = (threadId: string, message: string) => {
     if (world.sendError) throw world.sendError;
@@ -85,6 +96,7 @@ async function setup() {
       return hand(threadId, message);
     },
     async check() {
+      await world.onCheck?.();
       const next = world.replies.shift();
       if (!next) throw new Error('The test has no reply left');
       if (next instanceof Error) throw next;
@@ -94,6 +106,10 @@ async function setup() {
     findStarted: async () => locate('[trace-task:1]'),
     workspace: async () => world.workspace,
     asking: async () => world.asking,
+    stop: async (_thread, run) => {
+      world.stops.push(run);
+      return world.stopWorks;
+    },
   };
   const make = async () => {
     const journal = new Journal(join(folder, 'journal.json'));
@@ -116,6 +132,15 @@ async function setup() {
               worktreeBase: 'origin/main',
               riskyPaths: [],
             },
+            general: {
+              path: '/general',
+              provider: 'p',
+              model: 'm',
+              options: {},
+              worktreeBase: null,
+              riskyPaths: [],
+              desk: true,
+            },
             ...Object.fromEntries(
               ['site-a', 'site-b'].map((name) => [
                 name,
@@ -127,6 +152,7 @@ async function setup() {
                   worktreeBase: null,
                   riskyPaths: [],
                   threadId: 'owner-thread',
+                  ...(name === 'site-b' ? { folders: ['/repo/app', '/repo/api'] } : {}),
                   scope: `the ${name} site`,
                 },
               ]),
@@ -138,10 +164,27 @@ async function setup() {
         journal,
         threads,
         emit: (message) => void emitted.push(message),
-        download: async () => new TextEncoder().encode('image'),
+        download: async () => world.bytes,
+        picture: async (path) => {
+          if (path.includes('broken')) throw new Error('not a picture');
+          return path.includes('tall') ? null : new TextEncoder().encode(path);
+        },
+        upload: async (id, place, data) => {
+          if (world.uploadError) throw world.uploadError;
+          world.uploads.push([id, place, new TextDecoder().decode(data)]);
+        },
+        hidden: (path) => (path.startsWith('/samples/') ? null : 'outside'),
+        stills: async (path, count) => {
+          if (world.stills) throw world.stills;
+          return {
+            seconds: 6,
+            files: Array.from({ length: count }, (_, i) => `${path}-still-${i + 1}.png`),
+          };
+        },
         filesRoot: join(folder, 'files'),
         work: async (where, _base, options) => {
           world.sinces.push(options?.since);
+          world.places.push(where);
           const changes = where === folder ? world.changes : world.otherChanges;
           return (
             changes && {
@@ -333,6 +376,49 @@ describe('runner', () => {
     await w.runner.accept(task({ files: [{ index: 0, name: '../../../.ssh/authorized_keys' }] }));
     expect(w.messages[0]).toContain(join(w.folder, 'files', '1', '0-authorized_keys'));
   });
+
+  it('shows a video as pictures, and admits it when that fails', async () => {
+    const video = { index: 0, name: 'bug.mp4', mime: 'video/mp4' };
+    w.replies.push(finished(done), finished(done));
+    await w.runner.accept(task({ files: [video] }));
+    expect(w.messages[0]).toContain('6 seconds');
+    expect(w.messages[0]).toContain('bug.mp4-still-8.png');
+    w.stills = new Error('broken');
+    await w.runner.accept(task({ id: 2, files: [video] }));
+    expect(w.messages[1]).toContain('could not be opened');
+    expect(isMoving({ name: 'a.png', mime: 'image/png' })).toBe(false);
+  });
+
+  it('treats a sticker as chat, but not a request that comes with one', async () => {
+    w.bytes = new Uint8Array([0xff, 0xd8, 0xff]);
+    const sticker = {
+      index: 0,
+      name: 'sticker-5.webp',
+      mime: 'image/webp',
+      kind: 'sticker' as const,
+    };
+    w.replies.push(finished(done), finished(done));
+    await w.runner.accept(task({ text: '👍', files: [sticker] }));
+    expect(w.messages[0]).toContain('0-sticker-5.jpg');
+    expect(w.messages[0]).toContain('It never starts, approves or ships anything');
+    await w.runner.accept(task({ id: 2, text: 'like this one', files: [sticker] }));
+    expect(w.messages[1]).not.toContain('It never starts');
+  });
+
+  it('gives the older message as context, apart from the request', async () => {
+    w.replies.push(finished(done));
+    await w.runner.accept(
+      task({
+        text: 'make this green',
+        reply: { author: 'Ali', text: 'The header' },
+        files: [{ index: 0, name: 'old.jpg', quoted: true }],
+      }),
+    );
+    expect(w.messages[0]).toMatch(
+      /older message from Ali[^]*<older-message>\nThe header\n<\/older-message>\nFiles of the older message:\n.*0-old\.jpg[^]*<request>\nmake this green/,
+    );
+    expect(w.messages[0]).not.toContain('Attached files');
+  });
 });
 
 describe('what the panel learns', () => {
@@ -504,6 +590,340 @@ describe('safety helpers', () => {
   });
 });
 
+describe('pictures of the result', () => {
+  const shows = (...images: unknown[]) =>
+    finished(block({ status: 'done', message: 'Live', risk: 'normal', images }));
+
+  it('are passed on before the answer, without the ones that cannot be shown', async () => {
+    w.replies.push(
+      shows(
+        { path: '/tmp/a.png', caption: 'Desktop' },
+        { path: '/tmp/broken.png' },
+        { path: 'relative.png' },
+        { path: '/tmp/tall.png' },
+        '/tmp/b.png',
+      ),
+    );
+    await w.runner.accept(task());
+    expect(w.uploads).toEqual([
+      [1, 0, '/tmp/a.png'],
+      [1, 1, '/tmp/b.png'],
+    ]);
+    expect(last()).toMatchObject({ outcome: { images: [{ caption: 'Desktop' }, {}] } });
+    expect(JSON.stringify(last())).not.toContain('/tmp/');
+  });
+
+  it('come with work that needs a confirmation and with work that ships by itself', async () => {
+    const withPicture = block({
+      status: 'ship_ready',
+      message: 'Ready',
+      risk: 'risky',
+      images: [{ path: '/tmp/a.png' }],
+    });
+    w.replies.push(finished(withPicture));
+    await w.runner.accept(task());
+    expect(last()).toMatchObject({ outcome: { status: 'confirm', images: [{}] } });
+    w.replies.push(finished(withPicture.replace('"risky"', '"normal"')), shows('/tmp/live.png'));
+    await w.runner.accept(task({ id: 2 }));
+    expect(last()).toMatchObject({ outcome: { shipped: true, images: [{}, {}] } });
+  });
+
+  it('never cost the team the answer', async () => {
+    w.uploadError = new Error('offline');
+    w.replies.push(shows('/tmp/a.png'), shows({ file: 1 }));
+    await w.runner.accept(task());
+    expect(last()).toMatchObject({ outcome: { status: 'done', message: 'Live' } });
+    expect(last()).not.toHaveProperty('outcome.images');
+    await w.runner.accept(task({ id: 2 }));
+    expect(last()).toMatchObject({ outcome: { status: 'done', message: 'Live' } });
+  });
+
+  it('from General only show what General may read', async () => {
+    w.replies.push(shows('/etc/secret.png', '/samples/a.png'));
+    await w.runner.accept(task({ project: 'general' }));
+    expect(w.uploads).toEqual([[1, 0, '/samples/a.png']]);
+  });
+
+  it('knows the size of a JPEG', () => {
+    const jpeg = Buffer.from('ffd8ffe000040000ffc0000b080384064001011100', 'hex');
+    expect(jpegSize(jpeg)).toEqual({ height: 900, width: 1600 });
+    expect(jpegSize(Buffer.from('no'))).toEqual({ width: 0, height: 0 });
+  });
+});
+
+describe('stopping', () => {
+  const stopDuringRun = () => {
+    w.onCheck = async () => {
+      w.onCheck = undefined;
+      await w.runner.stop(1);
+    };
+    w.replies.push({ state: 'working' });
+  };
+
+  it('ends the run of this task and does not try it again', async () => {
+    stopDuringRun();
+    await w.runner.accept(task());
+    expect(w.stops).toEqual(['run-1']);
+    expect(last()).toMatchObject({ type: 'result', outcome: { status: 'stopped' } });
+    expect(w.messages).toHaveLength(1);
+  });
+
+  it('is remembered over a restart', async () => {
+    await w.journal.set(1, { threadId: 'th-1', runId: 'run-1', stopped: true });
+    await (await w.make()).runner.accept(task());
+    expect(last()).toMatchObject({ outcome: { status: 'stopped' } });
+  });
+
+  it('does not break off a release', async () => {
+    w.replies.push(finished(ready), { state: 'working' }, finished(done));
+    let checks = 0;
+    w.onCheck = async () => {
+      checks += 1;
+      if (checks === 2) await w.runner.stop(1);
+    };
+    await w.runner.accept(task());
+    expect(w.stops).toEqual([]);
+    expect(w.emitted).toContainEqual({ type: 'stop_refused', taskId: 1, reason: 'shipping' });
+    expect(last()).toMatchObject({ outcome: { status: 'done', shipped: true } });
+  });
+
+  it('keeps work from releasing itself when it could not be stopped in time', async () => {
+    w.stopWorks = false;
+    stopDuringRun();
+    w.replies.push(finished(ready));
+    await w.runner.accept(task());
+    expect(w.emitted).toContainEqual({ type: 'stop_refused', taskId: 1, reason: 'failed' });
+    expect(last()).toMatchObject({
+      outcome: { status: 'confirm', reasons: ['Somebody asked to stop this task'] },
+    });
+  });
+
+  it('answers at once for a task that still waits in line, and never starts it', async () => {
+    let free = () => undefined as void;
+    const busy = new Promise<void>((resolve) => (free = resolve));
+    w.onCheck = () => busy;
+    w.replies.push(finished(done), finished(done));
+    const work = [1, 2, 3].map((id) => w.runner.accept(task({ id })));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await w.runner.stop(3);
+    expect(last()).toMatchObject({ taskId: 3, outcome: { status: 'stopped' } });
+    free();
+    await Promise.all(work);
+    expect(w.messages).toHaveLength(2);
+    expect(w.emitted.filter((m) => 'taskId' in m && m.taskId === 3)).toHaveLength(1);
+  });
+
+  it('counts when the agent could not be reached yet', async () => {
+    w.sendError = new AgentUnavailable('down');
+    const running = w.runner.accept(task());
+    await w.runner.stop(1);
+    await running;
+    expect(last()).toMatchObject({ type: 'result', outcome: { status: 'stopped' } });
+  });
+
+  it('asks T3 with a key that lives for one request', async () => {
+    const calls: string[] = [];
+    const exec = async (args: string[]) => {
+      calls.push(args.slice(0, 3).join(' '));
+      return JSON.stringify({ url: 'http://127.0.0.1:1/mcp', token: 'secret', sessionId: 's1' });
+    };
+    const commands: unknown[] = [];
+    const refuse = async (_url: string, token: string, command: Record<string, unknown>) => {
+      commands.push([token, command.type, command.runId]);
+      return command.type === 'queued-run.cancel';
+    };
+    expect(await stopRun(exec, 'th', 'run-9', refuse)).toBe(true);
+    expect(commands).toEqual([
+      ['secret', 'run.interrupt', 'run-9'],
+      ['secret', 'queued-run.cancel', 'run-9'],
+    ]);
+    expect(calls.at(-1)).toBe('auth session revoke');
+    await expect(
+      stopRun(exec, 'th', 'run-9', async () => {
+        throw new Error('gone');
+      }),
+    ).rejects.toThrow('gone');
+    expect(calls.at(-1)).toBe('auth session revoke');
+  });
+});
+
+describe('General', () => {
+  const board = [
+    {
+      topicId: 11,
+      title: 'SITE A',
+      project: 'site-a',
+      running: 'bigger logo',
+      queued: 2,
+      waiting: null,
+      recent: [{ text: 'new font', status: 'shipped', message: 'It is live', at: 0 }],
+    },
+  ];
+  const asked = (extra: Partial<BridgeTask> = {}) =>
+    task({ project: 'general', title: 'General', text: 'what is going on?', board, ...extra });
+
+  it('knows the topics and where their projects are', async () => {
+    w.replies.push(finished(block({ status: 'done', message: 'Busy with the logo' })));
+    await w.runner.accept(asked());
+    expect(w.messages[0]).toContain('- 11 "SITE A", folder /samples (the site-a site)');
+    expect(w.messages[0]).toContain('now working on: bigger logo');
+    expect(w.messages[0]).toContain('shipped: new font → It is live');
+    expect(last()).toMatchObject({ outcome: { status: 'done', message: 'Busy with the logo' } });
+  });
+
+  it('passes work on and hides secrets in it', async () => {
+    const text = `use ${'ghp_'}${'a'.repeat(36)}`;
+    w.replies.push(
+      finished(block({ status: 'done', message: 'ok', handoffs: [{ topicId: '11', text }] })),
+    );
+    await w.runner.accept(asked());
+    expect(last()).toMatchObject({
+      outcome: { handoffs: [{ topicId: 11, text: 'use [hidden]' }] },
+    });
+  });
+
+  it('never releases anything and posts an answer without the block as it is', async () => {
+    w.replies.push(finished(ready), finished('Hello!'));
+    await w.runner.accept(asked());
+    expect(last()).toMatchObject({ outcome: { status: 'question', shipped: false } });
+    await w.runner.accept(asked({ id: 2 }));
+    expect(last()).toMatchObject({ outcome: { status: 'done', message: 'Hello!' } });
+    expect(w.messages).toHaveLength(2);
+  });
+
+  it('does not wait for long work in other topics', async () => {
+    const order: number[] = [];
+    w.replies = Array.from({ length: 4 }, () => finished(done));
+    const work = [1, 2, 3].map((id) => w.runner.accept(task({ id })).then(() => order.push(id)));
+    const general = w.runner.accept(asked({ id: 4 })).then(() => order.push(4));
+    await Promise.all([...work, general]);
+    // Two places: the third task waits for one of the first two, General for neither.
+    expect(order.indexOf(4)).toBeLessThan(order.indexOf(3));
+  });
+});
+
+describe('the limits of General', () => {
+  let limits: { roots: string[]; cwd: string };
+  let project: string;
+  beforeEach(async () => {
+    const base = await mkdtemp(join(tmpdir(), 'trace-guard-'));
+    project = join(base, 'shop');
+    await mkdir(join(project, 'src'), { recursive: true });
+    await mkdir(join(base, 'private'));
+    await mkdir(join(base, 'general'));
+    await writeFile(join(project, 'src/a.ts'), '1');
+    await writeFile(join(project, '.env'), 'KEY=1');
+    await writeFile(join(base, 'private/notes.md'), 'x');
+    await symlink(join(base, 'private/notes.md'), join(project, 'link.md'));
+    await symlink(join(project, '.env'), join(project, 'plain.txt'));
+    limits = { roots: [project], cwd: join(base, 'general') };
+  });
+  const read = (path: string) =>
+    refuse({ tool_name: 'Read', tool_input: { file_path: path } }, limits);
+  const shell = (command: string) => refuse({ tool_name: 'Bash', tool_input: { command } }, limits);
+
+  it('reads the projects, but not secrets or anything outside', () => {
+    expect(read(join(project, 'src/a.ts'))).toBeNull();
+    for (const path of [
+      '.env',
+      '.env.production',
+      '.git/config',
+      'deploy/server.pem',
+      'client_secret.json',
+      '../private/notes.md',
+      'link.md',
+      'plain.txt',
+    ])
+      expect(read(join(project, path)), path).not.toBeNull();
+    expect(read('/etc/passwd')).not.toBeNull();
+    expect(read(`${project}-other/file`)).not.toBeNull();
+    expect(read('~/.ssh/config')).not.toBeNull();
+  });
+
+  it('allows only commands that look', () => {
+    for (const command of [
+      `ls -la ${project}`,
+      `find ${project} -name '*.ts' -type f`,
+      `git -C ${project} log --oneline -10`,
+      `git -C ${project} log --since="2 days ago" --format='%h %s' -- src`,
+      `git -C "${project}" grep -n -i "سبد خرید"`,
+      `git -C ${project} show HEAD:src/a.ts`,
+      `git -C ${project} branch --show-current`,
+    ])
+      expect(shell(command), command).toBeNull();
+    for (const command of [
+      'echo hi',
+      '',
+      `ls ${project}; rm -rf ${project}`,
+      `ls ${project} | sh`,
+      `ls ${project} && id`,
+      `ls $(id)`,
+      `ls "$(id)"`,
+      `ls ${project} > /tmp/x`,
+      `ls ${project}\nid`,
+      'ls /etc',
+      'ls ~',
+      `find ${project} -delete`,
+      `find ${project} -exec id ;`,
+      `find ${project} -name x -delete`,
+      `find / -name x`,
+      `git -C ${project} push`,
+      `git -C ${project} commit -am x`,
+      `git -C ${project} branch new`,
+      `git -C ${project} branch -D main`,
+      `git -C ${project} grep -O x`,
+      `git -C ${project} grep --no-index x`,
+      `git -C ${project} grep --open-files-in-pager=sh x`,
+      `git -C ${project} log --output=/tmp/x`,
+      `git -C ${project} diff --no-index /etc/passwd /dev/null`,
+      `git -C ${project} diff --ext-diff`,
+      `git -C ${project} show HEAD:.env`,
+      `git -C ${project} constructor`,
+      `git -c core.pager=sh -C ${project} log`,
+      `git -C /etc log`,
+      'git log',
+      `/bin/ls ${project}`,
+    ])
+      expect(shell(command), command).not.toBeNull();
+    expect(
+      refuse(
+        { tool_name: 'Bash', tool_input: { command: `ls ${project}`, run_in_background: true } },
+        limits,
+      ),
+    ).not.toBeNull();
+    expect(plainWords(`a 'b c'd "e"`)).toEqual(['a', 'b cd', 'e']);
+  });
+
+  it('has no other tools, and only the public web', () => {
+    for (const tool_name of [
+      'Write',
+      'Edit',
+      'Agent',
+      'Workflow',
+      'mcp__t3-code__t3_thread_send',
+      undefined,
+    ])
+      expect(refuse({ tool_name, tool_input: {} }, limits), tool_name).not.toBeNull();
+    const open = (url: string) => refuse({ tool_name: 'WebFetch', tool_input: { url } }, limits);
+    expect(open('https://example.com/a')).toBeNull();
+    for (const url of [
+      'http://127.0.0.1:3000',
+      'http://localhost',
+      'http://[::1]/',
+      'https://pc.tail.ts.net',
+      'file:///etc/passwd',
+      'x',
+    ])
+      expect(open(url), url).not.toBeNull();
+    expect(refuse({ tool_name: 'WebSearch', tool_input: { query: 'x' } }, limits)).toBeNull();
+  });
+
+  it('blocks when the check itself breaks', () => {
+    const { command } = guardSettings('/bin/node', "/a/it's.mjs").hooks.PreToolUse[0]!.hooks[0]!;
+    expect(command).toBe(`'/bin/node' '/a/it'\\''s.mjs' guard || exit 2`);
+  });
+});
+
 describe('topics connected to an existing conversation', () => {
   const linked = (extra: Partial<BridgeTask> = {}) =>
     task({ project: 'site-a', title: 'SITE A', ...extra });
@@ -554,6 +974,24 @@ describe('topics connected to an existing conversation', () => {
     await w.runner.accept(linked());
     expect(w.messages).toHaveLength(2);
     expect(last()).toMatchObject({ outcome: { status: 'done', shipped: true } });
+  });
+
+  it('looks at the repositories where the work happens instead of the empty folder', async () => {
+    w.replies.push(finished(ready), finished(done));
+    w.otherChanges = [{ status: 'M', path: 'src/page.tsx' }];
+    await w.runner.accept(linked({ project: 'site-b' }));
+    expect(new Set(w.places)).toEqual(new Set(['/repo/app', '/repo/api']));
+    expect(last()).toMatchObject({
+      outcome: {
+        status: 'done',
+        shipped: true,
+        facts: { files: 2, additions: 6, areas: ['api/src', 'app/src'] },
+      },
+    });
+    w.otherChanges = [{ status: 'M', path: 'migrations/1.sql' }];
+    w.replies.push(finished(ready));
+    await w.runner.accept(linked({ id: 2, project: 'site-b' }));
+    expect(last()).toMatchObject({ outcome: { status: 'confirm' } });
   });
 
   it('does not open a new conversation when the connected one is gone', async () => {

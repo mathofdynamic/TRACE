@@ -152,9 +152,13 @@ describe('canonical browser versus operational backend', () => {
         'utf8',
       ),
     ).toContain(`${backend}/api/github/webhooks`);
-    expect(
-      readFileSync(new URL('../../../packages/trace-cli/src/cloud.ts', import.meta.url), 'utf8'),
-    ).toContain(`const DEFAULT_SERVER = '${backend}'`);
+    // The hosted dashboard is switched off: the CLI knows its address only to refuse it.
+    const cli = readFileSync(
+      new URL('../../../packages/trace-cli/src/cloud.ts', import.meta.url),
+      'utf8',
+    );
+    expect(cli).toContain(`RETIRED_SERVERS = new Set(['${backend}'])`);
+    expect(cli).not.toContain('DEFAULT_SERVER');
     expect(
       readFileSync(
         new URL('../../../.github/workflows/deploy-staging.yml', import.meta.url),

@@ -161,8 +161,6 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
   const { act, state } = usePanel();
   const format = useFormat(state?.timeZone);
   const [busy, setBusy] = useState(false);
-  const [photo, setPhoto] = useState<string | null>(null);
-  const viewer = useRef<HTMLDialogElement>(null);
   const status = statusOfTask(task);
   const run = async (action: Parameters<typeof act>[0], done: string) => {
     setBusy(true);
@@ -187,45 +185,17 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
             <p className="text" dir="auto">
               {task.text || t('(فقط فایل)', '(files only)')}
             </p>
-            {task.files.length > 0 && (
-              <div className="shots">
-                {task.files.map((file, index) =>
-                  file.image ? (
-                    <button
-                      key={index}
-                      type="button"
-                      aria-label={t('بزرگ دیدن عکس', 'Enlarge the image')}
-                      onClick={() => {
-                        setPhoto(`/api/panel/file/${task.id}/${index}`);
-                        viewer.current?.showModal();
-                      }}
-                    >
-                      {}
-                      <img
-                        src={`/api/panel/file/${task.id}/${index}`}
-                        alt={t('عکس درخواست', 'Attached image')}
-                        loading="lazy"
-                      />
-                    </button>
-                  ) : (
-                    <span className="file" key={index}>
-                      <Icon name="report" size={15} />
-                      <span dir="auto">{file.name}</span>
-                    </span>
-                  ),
-                )}
-              </div>
-            )}
+            <Pictures
+              items={task.files.map((file, index) =>
+                file.image
+                  ? {
+                      src: `/api/panel/file/${task.id}/${index}`,
+                      label: t('عکس درخواست', 'Attached image'),
+                    }
+                  : { file: file.name },
+              )}
+            />
           </div>
-          <dialog
-            className="photo"
-            ref={viewer}
-            onClick={() => viewer.current?.close()}
-            aria-label={t('عکس', 'Image')}
-          >
-            {}
-            {photo && <img src={photo} alt="" />}
-          </dialog>
         </div>
       ) : (
         <div className="beat quiet rise">
@@ -248,7 +218,12 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
           <i>
             <Icon name="x" size={16} />
           </i>
-          {t('لغو شد', 'Cancelled')}
+          {task.outcome === 'stopped'
+            ? t(
+                'متوقف شد. چیزی منتشر نشد، ولی شاید تغییر نیمه‌کاره‌ای مانده باشد',
+                'Stopped. Nothing was released, but half-finished changes may remain',
+              )
+            : t('لغو شد', 'Cancelled')}
         </div>
       )}
       {task.state === 'expired' && (
@@ -294,6 +269,21 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
                 {t('همین الان امتحان کن', 'Try now')}
               </button>
             )}
+            {['sent', 'running'].includes(task.state) && task.kind === 'request' && (
+              <button
+                type="button"
+                className="btn quiet"
+                disabled={busy}
+                onClick={() =>
+                  void run(
+                    { type: 'stop', taskId: task.id },
+                    t('خواسته شد متوقف شود', 'Asked it to stop'),
+                  )
+                }
+              >
+                {t('توقف', 'Stop')}
+              </button>
+            )}
             {task.state === 'queued' && task.kind === 'request' && (
               <button
                 type="button"
@@ -328,6 +318,13 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
             <p className="text" dir="auto">
               {task.message}
             </p>
+            <Pictures
+              items={task.images.map((caption, index) => ({
+                src: `/api/panel/file/${task.id}/r${index}`,
+                label: caption || t('تصویر نتیجه', 'Picture of the result'),
+                caption,
+              }))}
+            />
             {task.reasons.length > 0 && (
               <div className="ask" style={{ padding: 0, display: 'block' }}>
                 <div className="why" style={{ marginTop: 10 }}>
@@ -382,6 +379,53 @@ function TaskBeats({ task, now }: { task: PanelTask; now: number }) {
           </div>
         </div>
       )}
+    </>
+  );
+}
+
+type Item = { src: string; label: string; caption?: string } | { file: string };
+
+function Pictures({ items }: { items: Item[] }) {
+  const { t } = useLang();
+  const [open, setOpen] = useState<{ src: string; label: string } | null>(null);
+  const viewer = useRef<HTMLDialogElement>(null);
+  if (!items.length) return null;
+  return (
+    <>
+      <div className="shots">
+        {items.map((item, index) =>
+          'src' in item ? (
+            <figure key={index}>
+              <button
+                type="button"
+                aria-label={`${t('بزرگ دیدن', 'Enlarge')}: ${item.label}`}
+                onClick={() => {
+                  setOpen(item);
+                  viewer.current?.showModal();
+                }}
+              >
+                {}
+                <img src={item.src} alt={item.label} loading="lazy" />
+              </button>
+              {item.caption && <figcaption dir="auto">{item.caption}</figcaption>}
+            </figure>
+          ) : (
+            <span className="file" key={index}>
+              <Icon name="report" size={15} />
+              <span dir="auto">{item.file}</span>
+            </span>
+          ),
+        )}
+      </div>
+      <dialog
+        className="photo"
+        ref={viewer}
+        onClick={() => viewer.current?.close()}
+        aria-label={open?.label ?? t('عکس', 'Image')}
+      >
+        {}
+        {open && <img src={open.src} alt={open.label} />}
+      </dialog>
     </>
   );
 }

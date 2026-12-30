@@ -43,7 +43,7 @@ import {
   syncStatus as dashboardSyncStatus,
   cloudEnvironmentForServer,
   whoami as dashboardWhoami,
-  resolveCloudTarget,
+  configuredCloudTarget,
 } from './cloud.js';
 
 const run = promisify(execFile);
@@ -638,7 +638,7 @@ async function dispatch(args: string[]): Promise<CliResult> {
     const issues = await validateTraceDirectory(trace);
     const remote = await git(['config', '--get', 'remote.origin.url'], root).catch(() => '');
     const binding = await readBinding(root);
-    const target = binding ? undefined : resolveCloudTarget();
+    const target = binding ? null : configuredCloudTarget();
     return {
       code: issues.length ? 1 : 0,
       value: {
@@ -654,9 +654,11 @@ async function dispatch(args: string[]): Promise<CliResult> {
             }
           : {
               connected: false,
-              environment: target!.environment,
-              server: target!.server,
-              next: 'Run trace login, then trace connect.',
+              environment: target?.environment ?? null,
+              server: target?.server ?? null,
+              next: target
+                ? 'Run trace login, then trace connect.'
+                : 'Nothing: TRACE works locally and no longer has a hosted dashboard.',
             },
       },
     };

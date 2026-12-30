@@ -1092,6 +1092,15 @@ a.row:last-child:hover {
 .shots button:hover img {
   transform: scale(1.04);
 }
+.shots figure {
+  margin: 0;
+  max-width: 240px;
+}
+.shots figcaption {
+  margin-top: 5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
 .shots .file {
   display: inline-flex;
   align-items: center;

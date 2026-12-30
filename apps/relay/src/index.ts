@@ -30,7 +30,14 @@ export class HubObject extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     this.hub = new Hub({
       sql: <T>(query: string, ...params: SqlValue[]) =>
-        ctx.storage.sql.exec(query, ...params).toArray() as T[],
+        ctx.storage.sql
+          .exec(
+            query,
+            ...params.map((value) =>
+              value instanceof Uint8Array ? (value.slice().buffer as ArrayBuffer) : value,
+            ),
+          )
+          .toArray() as T[],
       telegram: createTelegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_API_BASE),
       sendToRunner: (message) => this.sendToRunner(message),
       runnerOnline: () => this.sockets().length > 0,
@@ -105,6 +112,20 @@ export class HubObject extends DurableObject<Env> {
     });
   }
 
+  async taskShot(taskId: number, place: number) {
+    const fileId = this.hub.shot(taskId, place);
+    const download = fileId ? await this.download(fileId) : null;
+    if (!download) return new Response('Not found', { status: 404 });
+    return new Response(download.ok ? download.body : null, {
+      status: download.ok ? 200 : 502,
+      headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+    });
+  }
+
+  saveShot(taskId: number, place: number, data: ArrayBuffer) {
+    return this.hub.saveShot(taskId, place, new Uint8Array(data));
+  }
+
   private async download(fileId: string) {
     const base = this.env.TELEGRAM_API_BASE ?? 'https://api.telegram.org';
     const reply = await createTelegram(this.env.TELEGRAM_BOT_TOKEN, base)('getFile', {
@@ -158,6 +179,9 @@ async function same(actual: string | null, expected: string | undefined) {
 }
 
 const chatPath = /^\/panel\/topics\/(-?\d+)\/(\d+)$/;
+const shotPath = /^(?:\/panel)?\/shots\/(\d+)\/(\d+)$/;
+/** A row in the database holds at most two megabytes. */
+const maxShotBytes = 1_900_000;
 const filePath = /^\/panel\/files\/(\d+)\/(\d+)$/;
 
 async function panel(request: Request, url: URL, hub: DurableObjectStub<HubObject>) {
@@ -178,6 +202,8 @@ async function panel(request: Request, url: URL, hub: DurableObjectStub<HubObjec
   }
   const file = filePath.exec(url.pathname);
   if (file) return hub.taskFile(Number(file[1]), Number(file[2]));
+  const shot = shotPath.exec(url.pathname);
+  if (shot) return hub.taskShot(Number(shot[1]), Number(shot[2]));
   return new Response('Not found', { status: 404 });
 }
 
@@ -212,6 +238,16 @@ export default {
       if (typeof project !== 'string' || !/^[\w.-]{1,80}$/.test(project))
         return new Response('Invalid project', { status: 400 });
       return Response.json(await hub.pairCode(project));
+    }
+    const shot = shotPath.exec(url.pathname);
+    if (shot && request.method === 'PUT') {
+      if (Number(request.headers.get('content-length') ?? Infinity) > maxShotBytes)
+        return new Response('Too large', { status: 413 });
+      const data = await request.arrayBuffer();
+      if (!data.byteLength || data.byteLength > maxShotBytes)
+        return new Response('Too large', { status: 413 });
+      const kept = await hub.saveShot(Number(shot[1]), Number(shot[2]), data);
+      return new Response(null, { status: kept ? 204 : 409 });
     }
     const file = /^\/files\/(\d+)\/(\d+)$/.exec(url.pathname);
     if (file) return hub.taskFile(Number(file[1]), Number(file[2]));

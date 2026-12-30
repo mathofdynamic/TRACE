@@ -15,7 +15,11 @@ function setup() {
     now: Date.parse('2026-12-30T08:00:00Z'), // 11:30 in Tehran
     online: true,
     wake: 0,
-    calls: [] as Array<{ method: string; payload: Record<string, unknown> }>,
+    calls: [] as Array<{
+      method: string;
+      payload: Record<string, unknown>;
+      files?: Record<string, Uint8Array>;
+    }>,
     toRunner: [] as RelayMessage[],
     telegramReply: undefined as undefined | ((method: string) => TgReply | undefined),
     topic: 500,
@@ -26,10 +30,18 @@ function setup() {
   };
   const deps = {
     sql: <T>(query: string, ...params: SqlValue[]) => db.prepare(query).all(...params) as T[],
-    telegram: async (method: string, payload: Record<string, unknown>) => {
-      world.calls.push({ method, payload });
+    telegram: async (
+      method: string,
+      payload: Record<string, unknown>,
+      files?: Record<string, Uint8Array>,
+    ) => {
+      world.calls.push({ method, payload, ...(files ? { files } : {}) });
       const forced = world.telegramReply?.(method);
       if (forced) return forced;
+      if (files) {
+        const sent = Object.keys(files).map((name) => ({ photo: [{ file_id: `tg-${name}` }] }));
+        return { ok: true as const, result: method === 'sendPhoto' ? sent[0] : sent };
+      }
       return method === 'createForumTopic'
         ? { ok: true as const, result: { message_thread_id: ++world.topic } }
         : { ok: true as const, result: {} };
@@ -180,18 +192,76 @@ describe('topics and queue', () => {
     expect(t.tasks()[1]!.threadId).toBe('th-1');
   });
 
-  it('does not turn a GIF without words into work', async () => {
+  it('passes stickers and GIFs on as chat, and never opens a topic for one', async () => {
     const gif = { file_id: 'g', file_name: 'x.gif.mp4', mime_type: 'video/mp4' };
+    const sticker = { file_id: 's', emoji: '👍', file_size: 9 };
+    await t.say('', { text: undefined, animation: gif, document: gif });
+    await t.say('', { text: undefined, sticker });
+    expect(t.world.calls).toEqual([]);
+    await t.say('hello', { topic: 9 }); // English, so what follows without words is too.
     await t.say('', { text: undefined, topic: 10, animation: gif, document: gif });
-    expect(t.tasks()).toEqual([]);
+    await t.say('', { text: undefined, topic: 11, sticker });
     await t.say('', {
       text: undefined,
-      caption: 'like this',
-      topic: 10,
-      animation: gif,
-      document: gif,
+      topic: 12,
+      sticker: { ...sticker, is_animated: true, thumbnail: { file_id: 'preview' } },
     });
-    expect(t.tasks()).toHaveLength(1);
+    await t.say('', { text: undefined, topic: 13, sticker: { ...sticker, is_video: true } });
+    const [, first, second, third, fourth] = t.tasks();
+    expect(first!.files).toMatchObject([{ name: 'x.gif.mp4', kind: 'gif' }]);
+    expect(second).toMatchObject({ text: '👍', lang: 'en' });
+    expect(second!.files).toMatchObject([{ mime: 'image/webp', kind: 'sticker' }]);
+    expect(t.hub.file(third!.id, 0)!.fileId).toBe('preview');
+    expect(fourth!.files).toMatchObject([{ mime: 'video/webm', kind: 'sticker' }]);
+  });
+
+  it('takes round video messages', async () => {
+    await t.say('', { text: undefined, topic: 10, video_note: { file_id: 'round' } });
+    expect(t.tasks()[0]!.files).toMatchObject([{ name: 'video-2', mime: 'video/mp4' }]);
+  });
+
+  it('says which older message an answer is about', async () => {
+    const older = { message_id: 70, from: { id: 1, first_name: 'TRACE', is_bot: true } };
+    await t.say('change this', {
+      topic: 10,
+      reply_to_message: {
+        ...older,
+        caption: 'The new page',
+        photo: [{ file_id: 'p', width: 1, height: 1, file_size: 5 }],
+      },
+    });
+    expect(t.tasks()[0]).toMatchObject({
+      text: 'change this',
+      reply: { author: 'TRACE', text: 'The new page' },
+      files: [{ name: 'photo-70.jpg', quoted: true }],
+    });
+    await t.say('only this', {
+      topic: 11,
+      reply_to_message: { ...older, text: 'One. Two.' },
+      quote: { text: 'Two.' },
+    });
+    expect(t.tasks()[1]!.reply!.text).toBe('Two.\n\n(from: One. Two.)');
+    // Every ordinary message in a topic points to the one that opened it.
+    await t.say('plain', {
+      topic: 12,
+      reply_to_message: { message_id: 12, forum_topic_created: { name: 'X' } },
+    });
+    expect(t.tasks()[2]!.reply).toBeUndefined();
+  });
+
+  it('remembers what a quoted voice message said', async () => {
+    t.world.heard = 'make the header blue';
+    const voice = { file_id: 'v', mime_type: 'audio/ogg' };
+    const spoken = await t.say('', { text: undefined, topic: 10, voice });
+    await t.say('no, green', {
+      topic: 11,
+      reply_to_message: { message_id: spoken.message_id, from: sara, voice },
+    });
+    expect(t.tasks()[1]).toMatchObject({
+      text: 'no, green',
+      reply: { author: 'Sara', text: 'make the header blue' },
+      files: [],
+    });
   });
 
   it('leaves the bot’s own name out of the request', async () => {
@@ -607,6 +677,127 @@ describe('upgrade', () => {
   });
 });
 
+describe('pictures of the result', () => {
+  const image = (value: number) => new Uint8Array([0xff, 0xd8, value]);
+  async function finished(count: number) {
+    await t.say('change the page', { topic: 10 });
+    const { id } = t.tasks()[0]!;
+    for (let i = 0; i < count; i += 1) expect(t.hub.saveShot(id, i, image(i))).toBe(true);
+    t.world.calls.length = 0;
+    return id;
+  }
+  const order = () =>
+    t.world.calls.map((c) => c.method).filter((method) => method.startsWith('send'));
+  const left = () => t.db.prepare('SELECT COUNT(*) AS n FROM shots').get() as { n: number };
+
+  it('go before the answer, in its topic, and stay visible in the panel', async () => {
+    const id = await finished(2);
+    await t.result(id, { status: 'confirm', images: [{ caption: 'Desktop' }, {}] });
+    expect(order()).toEqual(['sendMediaGroup', 'sendMessage']);
+    const album = t.world.calls.find((c) => c.method === 'sendMediaGroup')!;
+    expect(album.payload).toMatchObject({
+      message_thread_id: 10,
+      media: [
+        { type: 'photo', media: 'attach://shot0', caption: 'Desktop' },
+        { type: 'photo', media: 'attach://shot1' },
+      ],
+    });
+    expect([...album.files!.shot1!]).toEqual([0xff, 0xd8, 1]);
+    expect(t.hub.shot(id, 1)).toBe('tg-shot1');
+    expect(t.hub.shot(id, 2)).toBeUndefined();
+    expect(t.hub.panelTopic(chat.id, 10)!.tasks[0]!.images).toEqual(['Desktop', '']);
+    expect(left().n).toBe(0);
+  });
+
+  it('are sent as one photo when there is one', async () => {
+    const id = await finished(1);
+    await t.result(id, { images: [{ caption: 'Phone' }] });
+    expect(order()).toEqual(['sendPhoto', 'sendMessage']);
+    expect(t.world.calls[0]!.payload.caption).toBe('Phone');
+  });
+
+  it('wait with the answer while Telegram is down, and arrive once', async () => {
+    const id = await finished(1);
+    t.world.telegramReply = () => ({ ok: false, code: 502, description: 'down' });
+    await t.result(id, { images: [{}] });
+    expect(left().n).toBe(1);
+    t.world.telegramReply = undefined;
+    t.world.calls.length = 0;
+    t.world.now += 5 * minute;
+    await t.hub.advance();
+    expect(order()).toEqual(['sendPhoto', 'sendMessage']);
+    await t.hub.advance();
+    expect(order()).toHaveLength(2);
+    expect(left().n).toBe(0);
+  });
+
+  it('never hold back the answer when Telegram refuses them', async () => {
+    const id = await finished(1);
+    t.world.telegramReply = (method) =>
+      method === 'sendPhoto' ? { ok: false, code: 400, description: 'bad photo' } : undefined;
+    await t.result(id, { images: [{}] });
+    expect(t.texts()).toEqual(['Finished']);
+    expect(left().n).toBe(0);
+    expect(t.hub.panelTopic(chat.id, 10)!.tasks[0]!.images).toEqual([]);
+  });
+
+  it('are only taken for work that is going on', async () => {
+    const id = await finished(0);
+    expect(t.hub.saveShot(id, 6, image(1))).toBe(false);
+    expect(t.hub.saveShot(999, 0, image(1))).toBe(false);
+    await t.result(id);
+    expect(t.hub.saveShot(id, 0, image(1))).toBe(false);
+  });
+});
+
+describe('stopping', () => {
+  const stops = () => t.world.toRunner.filter((m) => m.type === 'stop');
+
+  it('ends the running task, says who did it and goes on with the next', async () => {
+    await t.say('first', { topic: 10 });
+    await t.say('second', { topic: 10 });
+    const [first] = t.tasks();
+    await t.say('/stop', { topic: 10, from: { id: 9, first_name: 'Ali' } });
+    expect(stops()).toEqual([{ type: 'stop', taskId: first!.id }]);
+    expect(t.state(first!.id)).toBe('sent');
+    t.world.calls.length = 0;
+    await t.result(first!.id, { status: 'stopped', message: '' });
+    expect(t.state(first!.id)).toBe('cancelled');
+    expect(t.texts()[0]).toMatch(/^Ali stopped this task\.[^]*1 more in the queue/);
+    expect(t.tasks().at(-1)!.text).toBe('second');
+    expect(t.hub.panelTopic(chat.id, 10)!.tasks[0]!.outcome).toBe('stopped');
+  });
+
+  it('leaves a release alone, and says when nothing runs or nobody can be asked', async () => {
+    await t.say('/stop', { topic: 10 });
+    expect(t.texts().at(-1)).toContain('کاری در حال انجام نیست');
+    await t.say('work', { topic: 10 });
+    t.world.online = false;
+    await t.say('/stop', { topic: 10 });
+    expect(t.texts().at(-1)).toContain('offline');
+    t.world.online = true;
+    const { id } = t.tasks()[0]!;
+    await t.hub.handleRunner({ type: 'stop_refused', taskId: id, reason: 'shipping' });
+    expect(t.texts().at(-1)).toContain('being released');
+    await t.result(id, { status: 'confirm' });
+    await t.press(`ok:${id}`);
+    await t.say('/stop', { topic: 10 });
+    expect(t.texts().at(-1)).toContain('being released');
+    expect(stops()).toEqual([]);
+  });
+
+  it('works from the panel, once the task runs', async () => {
+    await t.say('work', { topic: 10 });
+    const { id } = t.tasks()[0]!;
+    const press = () => t.hub.panelAction({ type: 'stop', taskId: id, by: 'Owner' });
+    expect(await press()).toEqual({ ok: true });
+    expect(stops()).toHaveLength(1);
+    await t.result(id, { status: 'stopped', message: '' });
+    expect(t.texts().at(-1)).toContain('Owner stopped this task.');
+    expect(await press()).toEqual({ ok: false, error: 'changed' });
+  });
+});
+
 describe('a group where every topic has its own project', () => {
   const name = (title: string) => ({ reply_to_message: { forum_topic_created: { name: title } } });
   async function many() {
@@ -655,13 +846,14 @@ describe('a group where every topic has its own project', () => {
     expect(s.world.calls.some((c) => c.method === 'editForumTopic')).toBe(false);
     const state = s.hub.panelState(1);
     expect(state.groups[0]!.topics).toEqual([
+      { topicId: 0, title: 'General', project: null },
       { topicId: 11, title: 'SHOP', project: 'shop' },
       { topicId: 12, title: 'CRM', project: 'crm' },
     ]);
     expect(state.topics.map((t) => t.project)).toEqual(['shop', 'crm']);
   });
 
-  it('leaves General alone and says once that a topic is not connected', async () => {
+  it('stays silent in General until it is connected, and says once that a topic is not', async () => {
     const { s, tasks, texts } = await many();
     await s.say('hello all');
     expect(texts()).toEqual([]);
@@ -670,8 +862,138 @@ describe('a group where every topic has its own project', () => {
     expect(texts()).toHaveLength(1);
     expect(tasks()).toEqual([]);
     expect(s.hub.panelState(1).groups[0]!.topics).toEqual([
+      { topicId: 0, title: 'General', project: null },
       { topicId: 13, title: 'Ideas', project: null },
     ]);
+  });
+
+  it('answers in General and tells it what is going on in the topics', async () => {
+    const { s, link, tasks, texts } = await many();
+    await link(0, 'blog');
+    await link(11, 'shop', 'SHOP');
+    await link(12, 'crm', 'CRM');
+    const answer = (taskId: number, outcome: Partial<Outcome>) =>
+      s.hub.handleRunner({
+        type: 'result',
+        taskId,
+        outcome: {
+          status: 'done',
+          message: 'ok',
+          links: [],
+          reasons: [],
+          shipped: false,
+          ...outcome,
+        },
+      });
+    await s.say('bigger logo', { topic: 11 });
+    await answer(tasks()[0]!.id, { message: 'The logo is bigger', shipped: true });
+    await s.say('drop the table', { topic: 12 });
+    await answer(tasks()[1]!.id, { status: 'confirm' });
+    await s.say('another field', { topic: 12 });
+    s.world.calls.length = 0;
+    const asked = await s.say('what is going on?');
+    expect(s.world.calls.some((c) => c.method === 'createForumTopic')).toBe(false);
+    expect(tasks()[2]).toMatchObject({
+      project: 'blog',
+      title: 'General',
+      board: [
+        {
+          topicId: 11,
+          project: 'shop',
+          running: null,
+          queued: 0,
+          waiting: null,
+          recent: [{ text: 'bigger logo', status: 'shipped', message: 'The logo is bigger' }],
+        },
+        { topicId: 12, title: 'CRM', queued: 1, waiting: 'drop the table' },
+      ],
+    });
+    expect(tasks()[0]!.board).toBeUndefined();
+    await answer(tasks()[2]!.id, { message: 'All quiet' });
+    const reply = s.world.calls.find((c) => c.payload.text === 'All quiet')!.payload;
+    expect(reply.message_thread_id).toBeUndefined();
+    expect(reply.reply_parameters).toMatchObject({ message_id: asked.message_id });
+    expect(texts()).toEqual(['All quiet']);
+  });
+
+  it('passes work from General to its topic, with its files, once', async () => {
+    const { s, link, tasks, texts } = await many();
+    await link(0, 'blog');
+    await link(11, 'shop', 'SHOP');
+    await link(12, null, 'Ideas');
+    await s.say('', {
+      text: undefined,
+      caption: 'use this logo in the shop',
+      photo: [{ file_id: 'p', width: 1, height: 1 }],
+    });
+    const result = {
+      type: 'result' as const,
+      taskId: tasks()[0]!.id,
+      outcome: {
+        status: 'done' as const,
+        message: 'Sure',
+        links: [],
+        reasons: [],
+        shipped: false,
+        handoffs: [
+          { topicId: 11, text: 'Use the attached logo' },
+          { topicId: 12, text: 'not connected' },
+          { topicId: 99, text: 'does not exist' },
+        ],
+      },
+    };
+    await s.hub.handleRunner(result);
+    await s.hub.handleRunner(result);
+    expect(tasks()).toHaveLength(2);
+    expect(tasks()[1]).toMatchObject({
+      project: 'shop',
+      text: 'Use the attached logo',
+      author: 'Sara',
+      files: [{ mime: 'image/jpeg' }],
+    });
+    expect(s.hub.file(tasks()[1]!.id, 0)!.fileId).toBe('p');
+    expect(texts()).toHaveLength(2);
+    expect(texts()[0]).toMatch(/Sure[^]*“SHOP”[^]*couldn’t pass/);
+    expect(texts()[1]).toContain('Sara, from General:');
+    expect(
+      s.world.calls.find((c) => String(c.payload.text).includes('from General'))!.payload
+        .message_thread_id,
+    ).toBe(11);
+  });
+
+  it('lets only General pass work on', async () => {
+    const { s, link, tasks } = await many();
+    await link(11, 'shop');
+    await link(12, 'crm');
+    await s.say('hi', { topic: 11 });
+    await s.hub.handleRunner({
+      type: 'result',
+      taskId: tasks()[0]!.id,
+      outcome: {
+        status: 'done',
+        message: 'ok',
+        links: [],
+        reasons: [],
+        shipped: false,
+        handoffs: [{ topicId: 12, text: 'do something there' }],
+      },
+    });
+    expect(tasks()).toHaveLength(1);
+  });
+
+  it('keeps talk in General out of the daily report', async () => {
+    const { s, link, tasks, texts } = await many();
+    await link(0, 'blog');
+    await s.say('hello');
+    await s.hub.handleRunner({
+      type: 'result',
+      taskId: tasks()[0]!.id,
+      outcome: { status: 'done', message: 'hi', links: [], reasons: [], shipped: false },
+    });
+    s.world.calls.length = 0;
+    s.world.now = Date.parse('2026-12-30T18:30:00Z'); // 22:00 in Tehran
+    await s.hub.advance();
+    expect(texts()).toEqual([]);
   });
 
   it('lets topics that share one conversation take turns, and others run beside them', async () => {
