@@ -13,6 +13,13 @@ const projectSchema = z.object({
   worktreeBase: z.string().min(1).nullable().default('origin/main'),
   /** Extra path patterns (regular expressions) that always need a confirmation. */
   riskyPaths: z.array(z.string()).default([]),
+  /**
+   * An existing conversation that gets every task, instead of a new one per topic. Set by hand:
+   * the team then talks to a conversation that also holds the owner's own earlier messages.
+   */
+  threadId: z.string().min(1).optional(),
+  /** What part of that conversation this is, in a few words for the agent. */
+  scope: z.string().max(300).optional(),
 });
 export type ProjectConfig = z.infer<typeof projectSchema>;
 

@@ -2259,3 +2259,28 @@
 - The language addresses `/fa` and `/en` are now mapped in `next.config.ts`. The rewrite in the middleware became a request to the server itself behind an HTTPS proxy and failed there.
 - From the first real group: a conversation deleted in T3 left its task waiting forever and blocked the topic; the task now ends with an explanation and the next message starts a new conversation. The runner could note the project's own folder instead of the conversation's separate one, because T3 reports it a moment after the start, so change counts and the risk check looked at the wrong files; an unknown folder now counts as risky and is never replaced by the project's. GIFs without words are no longer tasks.
 - Validation: 43 relay and 31 runner tests, web unit tests, 15 browser tests; the live site opened in a browser on every page without errors; key guessing is limited; the other sites on the server still answered.
+
+### Persian font: IRANSansX D4
+
+- Status: Live on the own server.
+- Date: 2026-12-30
+- Persian text on the site and in the panel uses IRANSansX D4; Latin text keeps its fonts. Vazirmatn
+  stays as the fallback.
+- The font is paid and may not be redistributed, so git ignores its files
+  (`apps/web/public/fonts/licensed/README.md`). They must be in that folder before a build is uploaded.
+- Verification: 520 web unit tests and 15 browser tests passed, with lint and types. The rendered font
+  was read from the browser on every public and panel page at 1440 and 390 pixels: no Persian text fell
+  back to another font and no page scrolled sideways.
+
+### One group, many projects
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-30
+- A group can give every topic its own project, chosen under Groups in the panel. A project can continue
+  an existing conversation instead of opening a new one per topic; that link lives only in the runner's
+  settings.
+- For existing conversations the runner compares with a snapshot taken before the task, so edits that
+  were already in the folder are not counted, and asks for a confirmation when it sees no changes at all.
+- Topics that share a conversation take turns, and a waiting confirmation holds all of them.
+- Accepted live with 16 topics: each existing conversation introduced its project in its own topic.
+- Verification: 50 relay, 38 runner and 5 contract tests, 15 browser tests, lint and types.

@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Facts } from '@trace/bridge';
 
@@ -85,6 +87,37 @@ export function areasOf(changes: Change[]) {
     .map(([area]) => area.slice(0, 120));
 }
 
+export type Snapshot = { commit: string; untracked: Record<string, string> };
+
+const git =
+  (folder: string) =>
+  async (...args: string[]) =>
+    (await run('git', ['-C', folder, ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout;
+
+async function untrackedIn(folder: string) {
+  const found: Record<string, string> = {};
+  const list = await git(folder)('ls-files', '--others', '--exclude-standard', '-z');
+  for (const path of list.split('\0'))
+    if (path) {
+      const file = await stat(join(folder, path)).catch(() => null);
+      found[path] = file ? `${file.size}:${file.mtimeMs}` : '';
+    }
+  return found;
+}
+
+/** How a folder looks now, unfinished edits included. Changes nothing in it. */
+export async function snapshot(folder: string): Promise<Snapshot | undefined> {
+  try {
+    const name = ['-c', 'user.name=TRACE', '-c', 'user.email=trace@localhost'];
+    // `stash create` only writes the state as a loose commit; the folder and the stash list stay.
+    const edits = (await git(folder)(...name, 'stash', 'create')).trim();
+    const commit = edits || (await git(folder)('rev-parse', 'HEAD')).trim();
+    return { commit, untracked: await untrackedIn(folder) };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Everything this conversation changed and has not released yet.
  * Null when it cannot be read, which has to count as risky.
@@ -92,36 +125,36 @@ export function areasOf(changes: Change[]) {
 export async function readWork(
   folder: string,
   base: string,
-  options: { shippedHead?: string; fetch?: boolean } = {},
+  options: { shippedHead?: string; fetch?: boolean; since?: Snapshot } = {},
 ): Promise<Work | null> {
   try {
-    const git = async (...args: string[]) =>
-      (await run('git', ['-C', folder, ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout;
-    if (options.fetch) await git('fetch', '--quiet', 'origin').catch(() => undefined);
-    const head = (await git('rev-parse', 'HEAD')).trim();
-    let from = (await git('merge-base', 'HEAD', base)).trim();
+    const call = git(folder);
+    if (options.fetch && !options.since)
+      await call('fetch', '--quiet', 'origin').catch(() => undefined);
+    const head = (await call('rev-parse', 'HEAD')).trim();
+    let from = options.since?.commit ?? (await call('merge-base', 'HEAD', base)).trim();
     // After a squash merge the old commits stay outside the base although they are released.
-    if (options.shippedHead)
-      from = await git('merge-base', '--is-ancestor', options.shippedHead, 'HEAD')
-        .then(() => git('merge-base', '--is-ancestor', from, options.shippedHead!))
+    if (options.shippedHead && !options.since)
+      from = await call('merge-base', '--is-ancestor', options.shippedHead, 'HEAD')
+        .then(() => call('merge-base', '--is-ancestor', from, options.shippedHead!))
         .then(() => options.shippedHead!)
         .catch(() => from);
     // Against the working tree, so uncommitted edits count too.
-    const tracked = (await git('diff', '--name-status', '--no-renames', '-z', from)).split('\0');
+    const tracked = (await call('diff', '--name-status', '--no-renames', '-z', from)).split('\0');
     const changes: Change[] = [];
     for (let i = 0; i + 1 < tracked.length; i += 2)
       changes.push({ status: tracked[i]!, path: tracked[i + 1]! });
-    const untracked = await git('ls-files', '--others', '--exclude-standard', '-z');
-    for (const path of untracked.split('\0')) if (path) changes.push({ status: 'A', path });
+    for (const [path, stamp] of Object.entries(await untrackedIn(folder)))
+      if (options.since?.untracked[path] !== stamp) changes.push({ status: 'A', path });
     let additions = 0;
     let deletions = 0;
-    for (const line of (await git('diff', '--numstat', '--no-renames', from)).split('\n')) {
+    for (const line of (await call('diff', '--numstat', '--no-renames', from)).split('\n')) {
       const [added, removed] = line.split('\t');
       additions += Number(added) || 0; // Binary files show "-".
       deletions += Number(removed) || 0;
     }
-    const commits = Number((await git('rev-list', '--count', `${from}..HEAD`)).trim()) || 0;
-    const branch = (await git('branch', '--show-current')).trim().slice(0, 200) || undefined;
+    const commits = Number((await call('rev-list', '--count', `${from}..HEAD`)).trim()) || 0;
+    const branch = (await call('branch', '--show-current')).trim().slice(0, 200) || undefined;
     return {
       changes,
       head,

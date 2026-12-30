@@ -8,6 +8,10 @@ export function langOf(text: string, fallback: Lang = 'fa'): Lang {
 const fa = {
   paired: (project: string) =>
     `این گروه به پروژهٔ «${project}» وصل شد.\nاز این به بعد هر پیام اینجا یک کار است. هر تاپیک یک گفت‌وگوی جدا دارد و کارهایش به نوبت انجام می‌شود.`,
+  pairedEach:
+    'این گروه وصل شد. اینجا هر تاپیک به پروژهٔ خودش وصل می‌شود و از آن به بعد هر پیامِ آن تاپیک یک کار است.',
+  notLinked:
+    'این تاپیک هنوز به پروژه‌ای وصل نیست، پس پیام‌هایش کار حساب نمی‌شود. از بخش «گروه‌ها» در پنل وصلش کنید.',
   pairBad: 'این کد درست نیست یا زمانش گذشته. یک کد تازه بگیرید.',
   needTopics:
     'نمی‌توانم تاپیک بسازم. لطفاً ربات را ادمین کنید و اجازهٔ «مدیریت تاپیک‌ها» را بدهید. درخواست شما می‌ماند و دوباره امتحان می‌کنم.',
@@ -23,6 +27,8 @@ const fa = {
   declined: (name: string) => `${name} انتشار را رد کرد.`,
   already: 'قبلاً پاسخ داده شده.',
   waitsForConfirm: 'پیام شما در صف است. اول باید کار قبلی تأیید یا رد شود.',
+  waitsForOther: (title: string) =>
+    `پیام شما در صف است. این تاپیک با «${title}» یک گفت‌وگوی مشترک دارد و اول باید کار آنجا تأیید یا رد شود.`,
   fileTooBig: (name: string) =>
     `فایل «${name}» از ۲۰ مگابایت بزرگ‌تر است و تلگرام آن را به ربات نمی‌دهد. لطفاً لینکش را بفرستید.`,
   voice: 'نتوانستم این پیام صوتی را بفهمم. لطفاً درخواست را بنویسید.',
@@ -43,6 +49,10 @@ const fa = {
 const en: typeof fa = {
   paired: (project) =>
     `This group is now connected to “${project}”.\nFrom now on every message here is a task. Each topic is its own conversation, and its tasks run one after another.`,
+  pairedEach:
+    'This group is connected. Each topic gets its own project here, and from then on every message in that topic is a task.',
+  notLinked:
+    'This topic has no project yet, so its messages are not tasks. Connect it under Groups in the panel.',
   pairBad: 'That code is wrong or has expired. Please get a new one.',
   needTopics:
     'I can’t create a topic. Please make the bot an admin with “Manage topics”. Your request is saved and I’ll try again.',
@@ -60,6 +70,8 @@ const en: typeof fa = {
   already: 'This was already answered.',
   waitsForConfirm:
     'Your message is queued. The previous task has to be confirmed or declined first.',
+  waitsForOther: (title) =>
+    `Your message is queued. This topic shares a conversation with “${title}”, and the task there has to be confirmed or declined first.`,
   fileTooBig: (name) =>
     `“${name}” is over 20 MB, and Telegram doesn’t give bots files that large. Please send a link instead.`,
   voice: 'I couldn’t understand this voice message. Please write the request.',

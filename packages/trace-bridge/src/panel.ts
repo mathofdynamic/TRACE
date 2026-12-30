@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { Facts, Lang, Outcome, TaskKind } from './index.js';
 
+/** Stands in for a project name when every topic of a group has a project of its own. */
+export const eachTopic = '*';
+
 /** What the web panel reads from the relay, and what it may ask the relay to do. */
 export type TaskState =
   | 'collecting'
@@ -63,6 +66,8 @@ export type PanelGroup = {
   reportOn: boolean;
   /** Minutes after midnight in `timeZone`. */
   reportAt: number;
+  /** Known topics and their projects, only when `project` is `eachTopic`. */
+  topics: Array<{ topicId: number; title: string; project: string | null }>;
 };
 
 export type PanelRunner = {
@@ -99,8 +104,21 @@ export const panelActionSchema = z.discriminatedUnion('type', [
     topicId: topic.nullable(),
     text: z.string().trim().min(1).max(8_000),
     by,
+    /** Only the answer appears in the topic, not the request. */
+    quiet: z.boolean().optional(),
   }),
-  z.object({ type: z.literal('pair'), project: z.string().regex(/^[\w.-]{1,80}$/) }),
+  z.object({ type: z.literal('pair'), project: z.string().regex(/^(?:\*|[\w.-]{1,80})$/) }),
+  /** Gives a topic its project, in a group where every topic has its own. */
+  z.object({
+    type: z.literal('link'),
+    chatId: chat,
+    topicId: z.number().int().positive(),
+    title: z.string().trim().min(1).max(128).optional(),
+    project: z
+      .string()
+      .regex(/^[\w.-]{1,80}$/)
+      .nullable(),
+  }),
   z.object({ type: z.literal('unpair'), chatId: chat }),
   z.object({
     type: z.literal('report'),

@@ -29,6 +29,10 @@ export type TgMessage = {
   audio?: TgFile;
   voice?: TgFile;
   migrate_to_chat_id?: number;
+  forum_topic_created?: { name: string };
+  forum_topic_edited?: { name?: string };
+  /** In a topic, a message that answers nothing points to the message that opened the topic. */
+  reply_to_message?: { forum_topic_created?: { name: string } };
 };
 export type TgCallback = { id: string; from: TgUser; data?: string; message?: TgMessage };
 export type TgUpdate = {

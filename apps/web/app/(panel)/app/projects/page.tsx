@@ -47,7 +47,10 @@ export default function ProjectsPage() {
         </div>
         {runner.projects.length ? (
           runner.projects.map((name) => {
-            const own = groups.filter((group) => group.project === name);
+            const own = groups.filter(
+              (group) =>
+                group.project === name || group.topics.some((topic) => topic.project === name),
+            );
             const count = topics.filter((topic) => topic.project === name).length;
             return (
               <div className="set" key={name}>

@@ -13,7 +13,7 @@ import {
 } from '../src/agent.js';
 import { Journal } from '../src/journal.js';
 import { parseResult } from '../src/prompt.js';
-import { areasOf, readWork, riskReasons, sharedFiles, type Change } from '../src/risk.js';
+import { areasOf, readWork, riskReasons, sharedFiles, snapshot, type Change } from '../src/risk.js';
 import { Runner } from '../src/runner.js';
 import { scrub } from '../src/scrub.js';
 import { Threads } from '../src/threads.js';
@@ -61,6 +61,8 @@ async function setup() {
     sendError: undefined as Error | undefined,
     changes: [{ status: 'M', path: 'apps/web/app/page.tsx' }] as Change[] | null,
     otherChanges: [] as Change[],
+    asking: false,
+    sinces: [] as unknown[],
   };
   const hand = (threadId: string, message: string) => {
     if (world.sendError) throw world.sendError;
@@ -91,6 +93,7 @@ async function setup() {
     find: async (_thread, marker) => locate(marker),
     findStarted: async () => locate('[trace-task:1]'),
     workspace: async () => world.workspace,
+    asking: async () => world.asking,
   };
   const make = async () => {
     const journal = new Journal(join(folder, 'journal.json'));
@@ -113,15 +116,32 @@ async function setup() {
               worktreeBase: 'origin/main',
               riskyPaths: [],
             },
+            ...Object.fromEntries(
+              ['site-a', 'site-b'].map((name) => [
+                name,
+                {
+                  path: '/samples',
+                  provider: 'p',
+                  model: 'm',
+                  options: {},
+                  worktreeBase: null,
+                  riskyPaths: [],
+                  threadId: 'owner-thread',
+                  scope: `the ${name} site`,
+                },
+              ]),
+            ),
           },
         },
         driver,
+        look: async () => ({ commit: 'before', untracked: {} }),
         journal,
         threads,
         emit: (message) => void emitted.push(message),
         download: async () => new TextEncoder().encode('image'),
         filesRoot: join(folder, 'files'),
-        work: async (where) => {
+        work: async (where, _base, options) => {
+          world.sinces.push(options?.since);
           const changes = where === folder ? world.changes : world.otherChanges;
           return (
             changes && {
@@ -481,5 +501,94 @@ describe('safety helpers', () => {
       links: ['https://ok.example'],
       risk: 'risky',
     });
+  });
+});
+
+describe('topics connected to an existing conversation', () => {
+  const linked = (extra: Partial<BridgeTask> = {}) =>
+    task({ project: 'site-a', title: 'SITE A', ...extra });
+
+  it('uses the conversation chosen on this machine, never one named from outside', async () => {
+    w.replies = [{ state: 'finished', reply: done }];
+    await w.runner.accept(linked({ threadId: 'someone-elses-thread' }));
+    expect(w.starts).toBe(0);
+    expect(w.emitted[0]).toMatchObject({ type: 'started', threadId: 'owner-thread' });
+    expect(w.messages[0]).toContain('the site-a site');
+    expect(w.messages[0]).toContain('between you and the owner');
+  });
+
+  it('waits its turn when another topic uses the same conversation', async () => {
+    w.replies = [
+      { state: 'finished', reply: done },
+      { state: 'finished', reply: done },
+    ];
+    await Promise.all([
+      w.runner.accept(linked({ id: 1 })),
+      w.runner.accept(linked({ id: 2, project: 'site-b', title: 'SITE B' })),
+    ]);
+    expect(w.emitted.map((m) => [m.type, 'taskId' in m && m.taskId])).toEqual([
+      ['started', 1],
+      ['result', 1],
+      ['started', 2],
+      ['result', 2],
+    ]);
+  });
+
+  it('never answers a question meant for the owner', async () => {
+    w.asking = true;
+    await w.runner.accept(linked());
+    expect(w.messages).toEqual([]);
+    expect(w.emitted).toEqual([expect.objectContaining({ type: 'retry' })]);
+  });
+
+  it('judges only what this task changed, and asks when it can see nothing', async () => {
+    w.changes = [];
+    w.replies = [{ state: 'finished', reply: ready }];
+    await w.runner.accept(linked());
+    expect(w.sinces).toContainEqual({ commit: 'before', untracked: {} });
+    expect(w.emitted.at(-1)).toMatchObject({ outcome: { status: 'confirm' } });
+  });
+
+  it('ships visible, ordinary changes by itself', async () => {
+    w.replies = [finished(ready), finished(done)];
+    await w.runner.accept(linked());
+    expect(w.messages).toHaveLength(2);
+    expect(last()).toMatchObject({ outcome: { status: 'done', shipped: true } });
+  });
+
+  it('does not open a new conversation when the connected one is gone', async () => {
+    w.goneThreads.add('owner-thread');
+    await w.runner.accept(linked());
+    expect(w.starts).toBe(0);
+    expect(w.emitted.at(-1)).toMatchObject({ type: 'result', outcome: { status: 'failed' } });
+  });
+
+  it('tells a task its own edits from the ones that were already there', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'trace-since-'));
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        encoding: 'utf8',
+      });
+    git('init', '-q');
+    for (const file of ['a.txt', 'b.txt']) await writeFile(join(folder, file), 'one\n');
+    git('add', '.');
+    git('commit', '-qm', 'first');
+    await writeFile(join(folder, 'a.txt'), 'older edit\n');
+    await writeFile(join(folder, 'old-new.txt'), 'x');
+    const before = git('status', '--porcelain');
+    const since = await snapshot(folder);
+    expect(git('status', '--porcelain')).toBe(before);
+    expect(git('stash', 'list')).toBe('');
+    expect((await readWork(folder, 'origin/HEAD', { since }))?.changes).toEqual([]);
+    await writeFile(join(folder, 'b.txt'), 'two\n');
+    git('commit', '-qm', 'second', 'b.txt');
+    await writeFile(join(folder, 'new.txt'), 'x');
+    await writeFile(join(folder, 'old-new.txt'), 'changed');
+    const work = await readWork(folder, 'origin/HEAD', { since });
+    expect(work?.changes.map((change) => change.path).sort()).toEqual([
+      'b.txt',
+      'new.txt',
+      'old-new.txt',
+    ]);
   });
 });

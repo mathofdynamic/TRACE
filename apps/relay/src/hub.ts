@@ -2,14 +2,15 @@ import {
   addDays,
   buildReport,
   dayOf,
+  eachTopic,
   minuteOfDay,
   reportText,
   retryDelayMs,
   startOfDay,
   taskLifetimeMs,
   type BridgeTask,
-  type Lang,
   type Facts,
+  type Lang,
   type Outcome,
   type PanelAction,
   type PanelActionResult,
@@ -94,8 +95,10 @@ type TopicRow = {
   thread_id: string | null;
   link: string | null;
   title: string;
-  /** Opened by the bot, so the bot may give it a better name. */
+  /** Opened by the bot, so the bot may give it a better name. 2 means the name is final. */
   own: number;
+  /** Set when this topic has a project of its own instead of the group's. */
+  project: string | null;
 };
 
 const albumWaitMs = 2_500;
@@ -126,6 +129,7 @@ const addedColumns: Array<[table: string, column: string, type: string]> = [
   ['tasks', 'started_at', 'INTEGER'],
   ['tasks', 'confirmed_by', 'TEXT'],
   ['topics', 'own', 'INTEGER NOT NULL DEFAULT 0'],
+  ['topics', 'project', 'TEXT'],
   ['groups', 'report_on', 'INTEGER NOT NULL DEFAULT 1'],
   ['groups', 'report_at', 'INTEGER NOT NULL DEFAULT 1260'],
   ['groups', 'reported_day', 'TEXT'],
@@ -258,6 +262,41 @@ export class Hub {
     )[0];
   }
 
+  private projectOf(chatId: number, topicId: number) {
+    const project = this.topic(chatId, topicId)?.project ?? this.group(chatId)?.project ?? '';
+    return project === eachTopic ? '' : project;
+  }
+
+  /** In a group without one project, learns the topic's name. True when it has a project. */
+  private async known(message: TgMessage, topicId: number, lang: Lang) {
+    if (!topicId) return false; // General stays a place to talk.
+    const chatId = message.chat.id;
+    const topic = this.topic(chatId, topicId);
+    const name =
+      message.forum_topic_edited?.name ??
+      message.forum_topic_created?.name ??
+      message.reply_to_message?.forum_topic_created?.name;
+    if (topic) {
+      if (message.forum_topic_edited?.name)
+        this.deps.sql(
+          'UPDATE topics SET title = ? WHERE chat_id = ? AND topic_id = ?',
+          topicTitle(message.forum_topic_edited.name),
+          chatId,
+          topicId,
+        );
+      return Boolean(topic.project);
+    }
+    this.deps.sql(
+      'INSERT INTO topics (chat_id, topic_id, title, own) VALUES (?, ?, ?, 2)',
+      chatId,
+      topicId,
+      topicTitle(name ?? `#${topicId}`),
+    );
+    // Said once: people should know that nobody is working on what they write here.
+    await this.send(chatId, topicId, say[lang].notLinked, {});
+    return false;
+  }
+
   private async onMessage(message: TgMessage) {
     const { sql, now } = this.deps;
     const chatId = message.chat.id;
@@ -286,6 +325,8 @@ export class Hub {
     }
     const group = this.group(chatId);
     if (!group) return; // Unknown groups get silence, not hints.
+
+    if (group.project === eachTopic && !(await this.known(message, topicId, lang))) return;
 
     if (command) {
       const name = command[1]!.toLowerCase();
@@ -380,7 +421,7 @@ export class Hub {
       message.chat.title ?? null,
       now(),
     );
-    await answer(say.fa.paired(match.project));
+    await answer(match.project === eachTopic ? say.fa.pairedEach : say.fa.paired(match.project));
   }
 
   private status(chatId: number, topicId: number) {
@@ -590,7 +631,15 @@ export class Hub {
     sql(`UPDATE tasks SET state = 'queued' WHERE id = ? AND state = 'collecting'`, task.id);
     const queued = { ...task, topic_id: topicId, reply_id: replyId };
     await this.react(queued, '👀');
+    const other = sql<{ title: string }>(
+      `SELECT t.title FROM tasks a JOIN topics t ON t.chat_id = a.chat_id AND t.topic_id = a.topic_id
+       JOIN topics mine ON mine.thread_id = t.thread_id AND mine.chat_id = ? AND mine.topic_id = ?
+       WHERE a.state = 'confirm' LIMIT 1`,
+      task.chat_id,
+      topicId,
+    )[0]?.title;
     if (waiting) await this.post(queued, say[task.lang].waitsForConfirm);
+    else if (other) await this.post(queued, say[task.lang].waitsForOther(other));
     else if (!this.deps.runnerOnline()) await this.post(queued, say[task.lang].offline);
   }
 
@@ -657,7 +706,7 @@ export class Hub {
     const fresh = this.deps.sql(
       `INSERT OR IGNORE INTO overlaps (at, project, task_a, task_b, files, total) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
       this.deps.now(),
-      this.group(task.chat_id)?.project ?? '',
+      this.projectOf(task.chat_id, task.topic_id),
       a.id,
       b.id,
       JSON.stringify(message.files),
@@ -728,7 +777,7 @@ export class Hub {
           title: known?.title ?? topicTitle(row.text),
           link: known?.link ?? null,
           group: group?.title ?? '',
-          project: group?.project ?? '',
+          project: this.projectOf(row.chat_id, row.topic_id),
           tasks: [],
         };
         topics.set(key, topic);
@@ -752,7 +801,8 @@ export class Hub {
       );
       if (!report.items.length) continue; // A quiet day gets no message.
       const lang = langOf(report.items.map((item) => item.title).join(' '));
-      await this.send(group.chat_id, 0, reportText(report, group.project, lang, timeZone), {});
+      const name = group.project === eachTopic ? (group.title ?? '') : group.project;
+      await this.send(group.chat_id, 0, reportText(report, name, lang, timeZone), {});
     }
   }
 
@@ -791,6 +841,13 @@ export class Hub {
         pairedAt: group.paired_at,
         reportOn: group.report_on === 1,
         reportAt: group.report_at,
+        topics:
+          group.project === eachTopic
+            ? sql<TopicRow>(
+                'SELECT * FROM topics WHERE chat_id = ? AND topic_id > 0 ORDER BY topic_id',
+                group.chat_id,
+              ).map(({ topic_id, title, project }) => ({ topicId: topic_id, title, project }))
+            : [],
       })),
       topics: this.topicsBetween(from, now() + 1),
       overlaps: sql<{
@@ -824,14 +881,44 @@ export class Hub {
     );
   }
 
+  private hasProject(name: string) {
+    return Boolean(this.recall('runner')?.projects?.includes(name));
+  }
+
   async panelAction(action: PanelAction): Promise<PanelActionResult> {
     const { sql, now, sendToRunner } = this.deps;
     const done: PanelActionResult = { ok: true };
     const gone: PanelActionResult = { ok: false, error: 'changed' };
     if (action.type === 'pair') {
-      if (!this.recall('runner')?.projects?.includes(action.project))
+      if (action.project !== eachTopic && !this.hasProject(action.project))
         return { ok: false, error: 'unknown_project' };
       return { ok: true, code: this.createPairCode(action.project).code };
+    }
+    if (action.type === 'link') {
+      if (this.group(action.chatId)?.project !== eachTopic) return gone;
+      if (action.project && !this.hasProject(action.project))
+        return { ok: false, error: 'unknown_project' };
+      const before = this.topic(action.chatId, action.topicId);
+      const busy = sql(
+        `SELECT 1 FROM tasks WHERE chat_id = ? AND topic_id = ? AND state IN ('collecting', 'queued', 'sent', 'running', 'confirm') LIMIT 1`,
+        action.chatId,
+        action.topicId,
+      ).length;
+      // Open work belongs to the old project's conversation; it must not land in another one.
+      if (busy && before?.project !== action.project) return { ok: false, error: 'busy' };
+      sql(
+        `INSERT INTO topics (chat_id, topic_id, title, own, project) VALUES (?, ?, ?, 2, ?)
+         ON CONFLICT (chat_id, topic_id) DO UPDATE SET title = COALESCE(?, title), own = 2,
+           thread_id = CASE WHEN project IS excluded.project THEN thread_id END,
+           link = CASE WHEN project IS excluded.project THEN link END,
+           project = excluded.project`,
+        action.chatId,
+        action.topicId,
+        action.title ?? `#${action.topicId}`,
+        action.project,
+        action.title ?? null,
+      );
+      return done;
     }
     if (action.type === 'enable_project')
       return sendToRunner({ type: 'enable_project', name: action.name })
@@ -862,11 +949,14 @@ export class Hub {
       return changed ? done : gone;
     }
     if (action.type === 'send') {
-      if (!this.group(action.chatId)) return gone;
+      const group = this.group(action.chatId);
+      if (!group) return gone;
       const topic = action.topicId === null ? null : this.topic(action.chatId, action.topicId);
       if (action.topicId !== null && !topic) return gone;
+      if (group.project === eachTopic && !topic?.project)
+        return { ok: false, error: 'unknown_project' };
       const lang = langOf(action.text);
-      if (topic)
+      if (topic && !action.quiet)
         await this.send(
           action.chatId,
           topic.topic_id,
@@ -904,7 +994,11 @@ export class Hub {
     return done;
   }
 
-  /** Per topic only the oldest open task may run; a confirmation in between holds the queue. */
+  /**
+   * Per topic only the oldest open task may run; a confirmation in between holds the queue.
+   * Topics that share one conversation also take turns, and a confirmation holds them all: what
+   * people approve must still be exactly what is there when it ships.
+   */
   private dispatch() {
     const { sql, now, sendToRunner } = this.deps;
     const heads = sql<TaskRow>(
@@ -914,12 +1008,23 @@ export class Hub {
        WHERE place = 1 AND next_at <= ? AND NOT EXISTS (
          SELECT 1 FROM tasks a WHERE a.chat_id = q.chat_id AND a.topic_id = q.topic_id
          AND a.state IN ('sent', 'running', 'confirm'))
-       ORDER BY id`,
+       ORDER BY priority DESC, id`,
       now(),
     );
+    const taken = new Set(
+      sql<{ thread_id: string }>(
+        `SELECT DISTINCT t.thread_id FROM tasks a JOIN topics t ON t.chat_id = a.chat_id AND t.topic_id = a.topic_id
+         WHERE t.thread_id IS NOT NULL AND (a.state IN ('sent', 'running', 'confirm')
+           OR (a.state = 'queued' AND a.kind = 'ship' AND a.next_at > ?))`,
+        now(),
+      ).map((row) => row.thread_id),
+    );
     for (const row of heads) {
+      const thread = this.topic(row.chat_id, row.topic_id)?.thread_id;
+      if (thread && taken.has(thread)) continue;
       if (!sendToRunner({ type: 'task', task: this.toBridgeTask(row) })) return;
       sql(`UPDATE tasks SET state = 'sent' WHERE id = ?`, row.id);
+      if (thread) taken.add(thread);
     }
   }
 
@@ -928,7 +1033,7 @@ export class Hub {
     return {
       id: row.id,
       kind: row.kind,
-      project: this.group(row.chat_id)?.project ?? 'unknown',
+      project: this.projectOf(row.chat_id, row.topic_id) || 'unknown',
       threadId: topic?.thread_id ?? null,
       title: topic?.title ?? topicTitle(row.text),
       text: row.text,
