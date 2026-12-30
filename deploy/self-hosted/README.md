@@ -20,7 +20,7 @@ Needs Node.js 20.9+, PostgreSQL and nginx. The relay stays on Cloudflare: it is 
    ```
 
 4. **Start:** `node --env-file=.env apps/web/server.js`, under PM2 or systemd.
-5. **nginx:** `nginx.conf` here, with `ADDRESS`, `PORT` and the paths replaced. Always use HTTPS: whoever gets into the panel can give work to agents with full access to your computer.
+5. **nginx:** put `nginx.conf` from here in `/etc/nginx/sites-available/trace` with `ADDRESS`, `PORT` and the paths replaced, link it from `sites-enabled`, and run `nginx -t` before reloading. Always use HTTPS: whoever gets into the panel can give work to agents with full access to your computer.
 6. **Certificate without a domain:** Let's Encrypt issues them for an IP address with the `shortlived` profile. They live about six days, so renew automatically, for example with [lego](https://go-acme.github.io/lego/) twice a day.
 
 Open the panel with `https://…/sign-in#key=<access key>`. The part after `#` is never sent to a server.
