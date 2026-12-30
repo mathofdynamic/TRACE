@@ -16,9 +16,13 @@ function createHub() {
   let topic = 100;
   return new Hub({
     sql: <T,>(query: string, ...params: SqlValue[]) => db.prepare(query).all(...params) as T[],
-    telegram: async (method) => ({
+    telegram: async (method, _payload, files) => ({
       ok: true,
-      result: method === 'createForumTopic' ? { message_thread_id: ++topic } : { message_id: 1 },
+      result: files
+        ? Object.keys(files).map((name) => ({ message_id: 1, photo: [{ file_id: name }] }))
+        : method === 'createForumTopic'
+          ? { message_thread_id: ++topic }
+          : { message_id: 1 },
     }),
     sendToRunner: (message: RelayMessage) => {
       if (message.type === 'enable_project') {
@@ -39,6 +43,11 @@ function createHub() {
   });
 }
 let hub = createHub();
+/** The smallest PNG there is. */
+const dot = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://relay');
@@ -61,6 +70,10 @@ createServer(async (request, response) => {
     await hub.handleRunner(runnerMessageSchema.parse(JSON.parse(body)));
     return send(hub.panelState(1));
   }
+  if (url.pathname === '/test/shot') {
+    const { taskId, place } = JSON.parse(body) as { taskId: number; place: number };
+    return send(hub.saveShot(taskId, place, dot));
+  }
   if (request.headers.authorization !== `Bearer ${process.env.TRACE_PANEL_TOKEN}`)
     return send({}, 401);
   if (url.pathname === '/panel/actions') {
@@ -69,6 +82,12 @@ createServer(async (request, response) => {
   }
   if (url.pathname === '/panel/state')
     return send(hub.panelState(Number(url.searchParams.get('days'))));
+  const shot = /^\/panel\/shots\/(\d+)\/(\d+)$/.exec(url.pathname);
+  if (shot) {
+    if (!hub.shot(Number(shot[1]), Number(shot[2]))) return send({}, 404);
+    response.writeHead(200, { 'content-type': 'application/octet-stream' });
+    return response.end(dot);
+  }
   const match = /^\/panel\/topics\/(-?\d+)\/(\d+)$/.exec(url.pathname);
   const topic = match && hub.panelTopic(Number(match[1]), Number(match[2]));
   return topic ? send(topic) : send({}, 404);

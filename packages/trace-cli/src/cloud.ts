@@ -22,7 +22,10 @@ import {
 } from '@trace/schema';
 
 const run = promisify(execFile);
-const DEFAULT_SERVER = 'https://trace-production.mathofdynamic2.workers.dev';
+/** The hosted dashboard was switched off in December 2026; older credentials still point to it. */
+const RETIRED_SERVERS = new Set(['https://trace-production.mathofdynamic2.workers.dev']);
+const NO_SERVER =
+  'TRACE no longer has a hosted dashboard. Everything local works without one. To use a server of your own, pass --server or set TRACE_CLOUD_URL.';
 
 export type TraceEnvironment = 'Production' | 'Staging' | 'Custom';
 export type CloudTarget = { server: string; environment: TraceEnvironment };
@@ -143,18 +146,17 @@ function configuredEnvironment(): TraceEnvironment | undefined {
   throw new Error('TRACE_ENVIRONMENT must be production, staging, or custom.');
 }
 
+/** Null when no server is configured, which is the normal case. */
+export function configuredCloudTarget(server?: string): CloudTarget | null {
+  const value = server ?? process.env.TRACE_CLOUD_URL;
+  if (!value) return null;
+  return { server: cleanServer(value), environment: configuredEnvironment() ?? 'Custom' };
+}
+
 export function resolveCloudTarget(server?: string): CloudTarget {
-  const normalized = cleanServer(server ?? process.env.TRACE_CLOUD_URL ?? DEFAULT_SERVER);
-  const environment = configuredEnvironment();
-  if (environment === 'Staging' && normalized === DEFAULT_SERVER) {
-    throw new Error(
-      'TRACE_ENVIRONMENT=staging requires TRACE_CLOUD_URL or --server; refusing the production default.',
-    );
-  }
-  return {
-    server: normalized,
-    environment: environment ?? (normalized === DEFAULT_SERVER ? 'Production' : 'Custom'),
-  };
+  const target = configuredCloudTarget(server);
+  if (!target || RETIRED_SERVERS.has(target.server)) throw new Error(NO_SERVER);
+  return target;
 }
 
 export function cloudEnvironmentForServer(server: string): TraceEnvironment {
@@ -164,10 +166,11 @@ export function cloudEnvironmentForServer(server: string): TraceEnvironment {
     : undefined;
   const environment = configuredEnvironment();
   if (environment && configuredServer === normalized) return environment;
-  return normalized === DEFAULT_SERVER ? 'Production' : 'Custom';
+  return 'Custom';
 }
 
 async function api<T>(server: string, path: string, init: RequestInit = {}, token?: string) {
+  if (RETIRED_SERVERS.has(cleanServer(server))) throw new Error(NO_SERVER);
   const url = `${cleanServer(server)}${path}`;
   let response: Response | undefined;
   let lastError: unknown;
@@ -280,12 +283,12 @@ export async function login(args: string[]) {
 export async function whoami() {
   const credential = await readCredential();
   if (!credential) {
-    const target = resolveCloudTarget();
+    const target = configuredCloudTarget();
     return {
       signedIn: false,
-      environment: target.environment,
-      server: target.server,
-      message: 'Run trace login.',
+      environment: target?.environment ?? null,
+      server: target?.server ?? null,
+      message: target ? 'Run trace login.' : NO_SERVER,
     };
   }
   const { body } = await api<Record<string, unknown>>(
@@ -560,12 +563,12 @@ export async function sync(root: string, branch: string, headCommit: string, dry
   const binding = await readBinding(root);
   if (!binding && dryRun) {
     const plan = await collectSyncArtifacts(root);
-    const target = resolveCloudTarget();
+    const target = configuredCloudTarget();
     return {
       dryRun: true,
       connected: false,
-      environment: target.environment,
-      server: target.server,
+      environment: target?.environment ?? null,
+      server: target?.server ?? null,
       repository: null,
       eligible: plan.eligible.map((item) => item.manifest),
       excluded: plan.excluded,
@@ -666,12 +669,12 @@ export async function syncStatus(root: string, acceptDashboardBase = false) {
   const binding = await readBinding(root);
   const credential = await readCredential();
   if (!binding) {
-    const target = resolveCloudTarget();
+    const target = configuredCloudTarget();
     return {
       connected: false,
-      environment: target.environment,
-      server: target.server,
-      message: 'Run trace connect.',
+      environment: target?.environment ?? null,
+      server: target?.server ?? null,
+      message: target ? 'Run trace connect.' : NO_SERVER,
     };
   }
   if (!credential)

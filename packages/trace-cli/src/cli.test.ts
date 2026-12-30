@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   collectSyncArtifacts,
+  configuredCloudTarget,
   resolveCloudTarget,
   logout,
   normalizeGitHubRemote,
@@ -15,15 +16,20 @@ import {
 import { serializeArtifact } from '@trace/schema';
 
 describe('trace CLI contract', () => {
-  it('targets the actual production Worker by default', () => {
+  it('has no hosted server by default, and says so instead of calling the retired one', async () => {
     const url = process.env.TRACE_CLOUD_URL,
       environment = process.env.TRACE_ENVIRONMENT;
     try {
       delete process.env.TRACE_CLOUD_URL;
       delete process.env.TRACE_ENVIRONMENT;
-      expect(resolveCloudTarget()).toEqual({
-        server: 'https://trace-production.mathofdynamic2.workers.dev',
-        environment: 'Production',
+      expect(configuredCloudTarget()).toBeNull();
+      expect(() => resolveCloudTarget()).toThrow('no longer has a hosted dashboard');
+      expect(() =>
+        resolveCloudTarget('https://trace-production.mathofdynamic2.workers.dev/'),
+      ).toThrow('no longer has a hosted dashboard');
+      expect(resolveCloudTarget('https://trace.example.test/')).toEqual({
+        server: 'https://trace.example.test',
+        environment: 'Custom',
       });
     } finally {
       if (url === undefined) delete process.env.TRACE_CLOUD_URL;
@@ -39,7 +45,7 @@ describe('trace CLI contract', () => {
     expect(['init', 'status', 'validate', 'changes', 'doctor']).toContain('changes');
   });
 
-  it('labels staging targets and refuses an implicit production fallback', () => {
+  it('labels staging targets and has no fallback for them', () => {
     const previousUrl = process.env.TRACE_CLOUD_URL;
     const previousEnvironment = process.env.TRACE_ENVIRONMENT;
     try {
@@ -50,9 +56,7 @@ describe('trace CLI contract', () => {
         environment: 'Staging',
       });
       delete process.env.TRACE_CLOUD_URL;
-      expect(() => resolveCloudTarget()).toThrow(
-        'TRACE_ENVIRONMENT=staging requires TRACE_CLOUD_URL or --server',
-      );
+      expect(() => resolveCloudTarget()).toThrow('set TRACE_CLOUD_URL');
     } finally {
       if (previousUrl === undefined) delete process.env.TRACE_CLOUD_URL;
       else process.env.TRACE_CLOUD_URL = previousUrl;

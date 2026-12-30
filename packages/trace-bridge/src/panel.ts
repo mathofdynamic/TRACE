@@ -35,6 +35,8 @@ export type PanelTask = {
   attempts: number;
   lastError: string | null;
   files: Array<{ name: string; image: boolean }>;
+  /** Captions of the pictures of the result, which may be empty. */
+  images: string[];
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -66,7 +68,7 @@ export type PanelGroup = {
   reportOn: boolean;
   /** Minutes after midnight in `timeZone`. */
   reportAt: number;
-  /** Known topics and their projects, only when `project` is `eachTopic`. */
+  /** General (0) and the known topics with their projects, only when `project` is `eachTopic`. */
   topics: Array<{ topicId: number; title: string; project: string | null }>;
 };
 
@@ -97,6 +99,8 @@ export const panelActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('decline'), taskId, by }),
   z.object({ type: z.literal('cancel'), taskId }),
   z.object({ type: z.literal('retry'), taskId }),
+  /** Ends the running work of the agent, but never a release. */
+  z.object({ type: z.literal('stop'), taskId, by }),
   z.object({
     type: z.literal('send'),
     chatId: chat,
@@ -112,7 +116,7 @@ export const panelActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('link'),
     chatId: chat,
-    topicId: z.number().int().positive(),
+    topicId: topic,
     title: z.string().trim().min(1).max(128).optional(),
     project: z
       .string()

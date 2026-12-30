@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
-import type { BridgeTask, Outcome, RunnerMessage } from '@trace/bridge';
+import { basename, isAbsolute, join } from 'node:path';
+import { maxPictures, type BridgeTask, type Outcome, type RunnerMessage } from '@trace/bridge';
 import {
   AgentUnavailable,
   ThreadGone,
@@ -10,17 +10,29 @@ import {
   type Started,
 } from './agent.js';
 import type { ProjectConfig, RunnerConfig } from './config.js';
+import { isMoving, type stills } from './media.js';
 import type { Journal, JournalEntry } from './journal.js';
 import {
   declinePrompt,
+  deskPrompt,
   parseResult,
   requestPrompt,
   shipMarker,
   shipPrompt,
   taskMarker,
   type AgentResult,
+  type Attachment,
+  type Picture,
 } from './prompt.js';
-import { readWork, riskReasons, sharedFiles, snapshot, type Snapshot, type Work } from './risk.js';
+import {
+  areasOf,
+  readWork,
+  riskReasons,
+  sharedFiles,
+  snapshot,
+  type Snapshot,
+  type Work,
+} from './risk.js';
 import { scrub } from './scrub.js';
 import type { Threads } from './threads.js';
 
@@ -32,6 +44,14 @@ export type RunnerDeps = {
   emit: (message: RunnerMessage) => void;
   download: (taskId: number, index: number) => Promise<Uint8Array>;
   filesRoot: string;
+  /** Makes still pictures of a video or GIF. */
+  stills?: (path: string, count: number) => ReturnType<typeof stills>;
+  /** A picture ready to be passed on; null when it cannot be shown. */
+  picture?: (path: string) => Promise<Uint8Array | null>;
+  /** Gives a picture to the relay. It throws when that may work later. */
+  upload?: (taskId: number, place: number, data: Uint8Array) => Promise<void>;
+  /** What General may not read, it may not show either. Null when it may. */
+  hidden?: (path: string) => string | null;
   work?: typeof readWork;
   look?: (folder: string) => Promise<Snapshot | undefined>;
   pause?: (ms: number) => Promise<void>;
@@ -54,6 +74,7 @@ const words = {
     askedInApp: 'ایجنت داخل برنامه سؤالی پرسیده و منتظر جواب است. جواب را همین‌جا بنویسید.',
     unreadable: 'نتوانستم تغییرات را بررسی کنم',
     agentSays: 'ایجنت این کار را پرریسک دانسته',
+    stopAsked: 'کسی خواسته بود این کار متوقف شود',
     noFormat: 'ایجنت نتیجه را در قالب لازم نداد، پس چیزی خودکار منتشر نشد.',
   },
   en: {
@@ -66,10 +87,38 @@ const words = {
     askedInApp: 'The agent asked something inside the app and is waiting. Please answer here.',
     unreadable: 'The changes could not be checked',
     agentSays: 'The agent rated this as risky',
+    stopAsked: 'Somebody asked to stop this task',
     noFormat:
       'The agent did not report in the required form, so nothing was shipped automatically.',
   },
 };
+
+const seen = (report: AgentResult): Picture[] =>
+  (report.images ?? []).map(({ path, caption }) => ({ path, caption: caption ?? undefined }));
+
+/** The changes of several repositories as one, with the folder in front of every path. */
+function joined(all: Array<[string, Work]>): Work {
+  const changes = all.flatMap(([folder, work]) =>
+    all.length === 1
+      ? work.changes
+      : work.changes.map((change) => ({ ...change, path: `${basename(folder)}/${change.path}` })),
+  );
+  const sum = (key: 'files' | 'additions' | 'deletions' | 'commits') =>
+    all.reduce((total, [, work]) => total + work.facts[key], 0);
+  const main = all.find(([, work]) => work.changes.length)?.[1] ?? all[0]![1];
+  return {
+    changes,
+    head: main.head,
+    facts: {
+      files: sum('files'),
+      additions: sum('additions'),
+      deletions: sum('deletions'),
+      commits: sum('commits'),
+      areas: areasOf(changes),
+      branch: main.facts.branch,
+    },
+  };
+}
 
 const plain = (status: Outcome['status'], message: string): Outcome => ({
   status,
@@ -79,8 +128,15 @@ const plain = (status: Outcome['status'], message: string): Outcome => ({
   shipped: false,
 });
 
+/** What the team gets, and the pictures that still have to be passed on. */
+type Answer = Outcome & { pictures?: Picture[] };
+
 export class Runner {
   private readonly open = new Set<number>();
+  /** Tasks whose turn has come; the others only wait in line on this machine. */
+  private readonly begun = new Set<number>();
+  /** Somebody asked to stop these. */
+  private readonly stopping = new Set<number>();
   private running = 0;
   private readonly line: Array<() => void> = [];
   /** Tasks for the same existing conversation go one after another. */
@@ -110,29 +166,104 @@ export class Runner {
       return;
     }
     this.open.add(task.id);
-    const leave = await this.enter(this.deps.config.projects[task.project]?.threadId);
-    if (this.running >= this.deps.config.maxParallel)
+    const project = this.deps.config.projects[task.project];
+    const leave = await this.enter(project?.threadId);
+    // An answer in General must not wait for hours of work in other topics.
+    const counts = !project?.desk;
+    if (counts && this.running >= this.deps.config.maxParallel)
       await new Promise<void>((resolve) => this.line.push(resolve));
-    this.running += 1;
+    if (counts) this.running += 1;
     try {
-      const outcome = await this.work(task);
-      const clean = this.clean(outcome);
+      if (this.stopping.has(task.id)) return; // Already answered while it waited in line.
+      this.begun.add(task.id);
+      const { pictures, ...outcome } = await this.work(task);
+      const images = await this.share(task, project, pictures ?? []);
+      const clean = this.clean({ ...outcome, ...(images.length ? { images } : {}) });
       await this.deps.journal.set(task.id, { ...this.deps.journal.get(task.id), outcome: clean });
       this.deps.emit({ type: 'result', taskId: task.id, outcome: clean });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.deps.log?.(`task ${task.id}: ${scrub(reason)}`);
+      // Nobody wants a second try of what they asked to stop.
+      if (this.stopping.has(task.id) && !this.deps.journal.get(task.id)?.shipping) {
+        const outcome = plain('stopped', '');
+        await this.deps.journal.set(task.id, { ...this.deps.journal.get(task.id), outcome });
+        this.deps.emit({ type: 'result', taskId: task.id, outcome });
+        return;
+      }
       this.deps.emit({
         type: 'retry',
         taskId: task.id,
         reason: scrub(reason, [this.deps.config.token]).slice(0, 500),
       });
     } finally {
-      this.running -= 1;
       this.open.delete(task.id);
-      this.line.shift()?.();
+      this.begun.delete(task.id);
+      this.stopping.delete(task.id);
+      if (counts) {
+        this.running -= 1;
+        this.line.shift()?.();
+      }
       leave();
     }
+  }
+
+  /** Ends the agent's work on a task. A release is left alone: half of one is worse than all. */
+  async stop(taskId: number) {
+    const { journal, driver, emit, log } = this.deps;
+    const entry = journal.get(taskId);
+    if (!this.open.has(taskId) || entry?.outcome) return; // Its result is on the way already.
+    if (entry?.shipping) {
+      emit({ type: 'stop_refused', taskId, reason: 'shipping' });
+      return;
+    }
+    // Stays set when stopping fails, so that the work at least does not release itself.
+    this.stopping.add(taskId);
+    if (!this.begun.has(taskId)) {
+      const outcome = plain('stopped', '');
+      await journal.set(taskId, { ...entry, outcome });
+      emit({ type: 'result', taskId, outcome });
+      return;
+    }
+    if (!entry?.runId || !entry.threadId) return; // Ended as soon as the agent has it.
+    const ended = await driver.stop(entry.threadId, entry.runId).catch((error: unknown) => {
+      log?.(`task ${taskId}: stop: ${scrub(error instanceof Error ? error.message : '')}`);
+      return false;
+    });
+    const now = journal.get(taskId);
+    if (now?.outcome) return;
+    if (ended && now) await journal.set(taskId, { ...now, stopped: true });
+    else emit({ type: 'stop_refused', taskId, reason: 'failed' });
+  }
+
+  /** Passes the pictures on. The answer matters more: whatever cannot be shown is left out. */
+  private async share(task: BridgeTask, project: ProjectConfig | undefined, pictures: Picture[]) {
+    const { picture, upload, hidden, log, pause = wait } = this.deps;
+    const shown: Array<{ caption?: string }> = [];
+    if (!picture || !upload) return shown;
+    for (const { path, caption } of pictures) {
+      if (shown.length >= maxPictures) break;
+      try {
+        const refusal = project?.desk ? (hidden?.(path) ?? null) : null;
+        if (refusal || !isAbsolute(path)) throw new Error(refusal ?? 'not an absolute path');
+        const data = await picture(path);
+        if (!data) throw new Error('it has no shape that can be shown');
+        for (let turn = 1; ; turn += 1)
+          try {
+            await upload(task.id, shown.length, data);
+            break;
+          } catch (error) {
+            if (turn === 5) throw error;
+            await pause(turn * 3_000);
+          }
+        const text = scrub(caption ?? '', [this.deps.config.token]).slice(0, 200);
+        shown.push(text ? { caption: text } : {});
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.split('\n')[0]! : '';
+        log?.(`task ${task.id}: a picture was left out: ${scrub(reason).slice(0, 200)}`);
+      }
+    }
+    return shown;
   }
 
   private async enter(lane: string | undefined) {
@@ -155,6 +286,11 @@ export class Runner {
       message: hide(outcome.message).slice(0, 12_000),
       links: outcome.links.filter((link) => hide(link) === link),
       reasons: outcome.reasons.map((reason) => hide(reason).slice(0, 300)).slice(0, 20),
+      ...(outcome.handoffs
+        ? {
+            handoffs: outcome.handoffs.map(({ topicId, text }) => ({ topicId, text: hide(text) })),
+          }
+        : {}),
     };
   }
 
@@ -168,7 +304,7 @@ export class Runner {
       });
   }
 
-  private async work(task: BridgeTask): Promise<Outcome> {
+  private async work(task: BridgeTask): Promise<Answer> {
     const { journal, threads } = this.deps;
     const project = this.deps.config.projects[task.project];
     if (!project) return plain('failed', words[task.lang].noProject);
@@ -179,6 +315,7 @@ export class Runner {
       // Decided on this machine, so nothing from outside can point a topic at another conversation.
       ...(project.threadId ? { threadId: project.threadId } : {}),
     };
+    if (entry.stopped) return plain('stopped', '');
     // A restart in the middle of shipping must continue shipping, not repeat the request.
     if (!entry.runId)
       try {
@@ -196,12 +333,26 @@ export class Runner {
         entry = await this.hand(task, project, {});
       }
     this.started(task, entry);
+    // Asked while the agent was just getting the task.
+    if (this.stopping.has(task.id) && !entry.shipping && !journal.get(task.id)?.stopped)
+      await this.stop(task.id);
     const threadId = entry.threadId!;
     await this.remember(task, project, threadId);
 
     let answer = await this.reply(task, entry, project);
     if ('outcome' in answer) return answer.outcome;
+    if (project.desk) {
+      const { status, message, handoffs } = answer.report;
+      return {
+        // There is nothing to release here, whatever the agent says.
+        ...plain(status === 'ship_ready' ? 'question' : status, message),
+        links: answer.report.links,
+        pictures: seen(answer.report),
+        ...(handoffs?.length && status === 'done' ? { handoffs } : {}),
+      };
+    }
     const links = new Set(answer.report.links);
+    const pictures = seen(answer.report);
     const about = {
       title: answer.report.title?.slice(0, 80) || undefined,
       karchin: answer.report.karchin || undefined,
@@ -218,6 +369,7 @@ export class Runner {
         return {
           ...plain('confirm', answer.report.message),
           links: [...links],
+          pictures,
           reasons,
           facts,
           ...about,
@@ -227,6 +379,7 @@ export class Runner {
       if ('outcome' in answer) return { ...answer.outcome, facts, ...about };
       shipped = true;
       for (const link of answer.report.links) links.add(link);
+      pictures.push(...seen(answer.report));
     }
     const { status, message } = answer.report;
     shipped &&= status === 'done';
@@ -239,6 +392,7 @@ export class Runner {
       // After the shipping step there is nothing left to approve, only something to look at.
       ...plain(status === 'ship_ready' ? 'question' : status, message),
       links: [...links].slice(0, 10),
+      pictures,
       shipped,
       facts,
       ...about,
@@ -267,14 +421,24 @@ export class Runner {
       );
     }
     const files = await this.fetchFiles(task);
-    const message = requestPrompt(task, files, {
-      first: !entry.threadId,
-      interrupted: Boolean(entry.interrupted),
-      linked: project.threadId ? { scope: project.scope } : undefined,
-    });
-    if (project.threadId && !entry.since) {
+    const message = project.desk
+      ? deskPrompt(task, files, { places: this.places(), now: Date.now() })
+      : requestPrompt(task, files, {
+          first: !entry.threadId,
+          interrupted: Boolean(entry.interrupted),
+          linked: project.threadId ? { scope: project.scope } : undefined,
+        });
+    if (project.threadId && !entry.since && !entry.sinceEach) {
+      const look = this.deps.look ?? snapshot;
       const folder = await this.remember(task, project, project.threadId);
-      if (folder) entry = { ...entry, since: await (this.deps.look ?? snapshot)(folder) };
+      if (project.folders?.length) {
+        const each: NonNullable<JournalEntry['sinceEach']> = {};
+        for (const place of project.folders) {
+          const state = await look(place);
+          if (state) each[place] = state;
+        }
+        entry = { ...entry, sinceEach: each };
+      } else if (folder) entry = { ...entry, since: await look(folder) };
     }
     if (entry.threadId)
       return this.deliver(task, entry, taskMarker(task.id), () =>
@@ -327,6 +491,7 @@ export class Runner {
     const text = words[task.lang];
     let blind = 0;
     for (let turn = 1; ; turn += 1) {
+      if (journal.get(task.id)?.stopped) return { outcome: plain('stopped', '') };
       let run: RunState;
       try {
         run = await driver.check(entry.threadId!, entry.runId!);
@@ -348,11 +513,15 @@ export class Runner {
       if (run.state === 'finished') {
         const report = parseResult(run.reply);
         if (report) return { report };
+        // In General an answer is only an answer; elsewhere the block decides about releasing.
+        if (project.desk) return { outcome: plain('done', run.reply.slice(-3_000)) };
         return {
           outcome: plain('question', `${run.reply.slice(-3_000)}\n\n${text.noFormat}`),
         };
       }
       if (run.state === 'failed') {
+        // T3 can report the end before it has confirmed the request to stop.
+        if (this.stopping.has(task.id) && !entry.shipping) return { outcome: plain('stopped', '') };
         if (!temporaryFailure.test(run.error))
           return { outcome: plain('failed', run.error.slice(0, 1_000)) };
         await journal.set(task.id, {
@@ -407,7 +576,18 @@ export class Runner {
   ): Promise<Work | null> {
     const folder = await this.remember(task, project, threadId);
     if (!folder) return null;
-    const since = this.deps.journal.get(task.id)?.since;
+    const { since, sinceEach } = this.deps.journal.get(task.id) ?? {};
+    if (project.threadId && project.folders?.length) {
+      const all: Array<[string, Work]> = [];
+      for (const place of project.folders) {
+        const before = sinceEach?.[place];
+        const work =
+          before && (await (this.deps.work ?? readWork)(place, 'origin/HEAD', { since: before }));
+        if (!work) return null; // What cannot be seen in one of them counts as risky.
+        all.push([place, work]);
+      }
+      return joined(all);
+    }
     if (project.threadId && !since) return null;
     return (this.deps.work ?? readWork)(folder, project.worktreeBase ?? 'origin/HEAD', {
       shippedHead: this.deps.threads.get(threadId)?.shippedHead,
@@ -448,25 +628,50 @@ export class Runner {
     const reasons = visible
       ? riskReasons(work.changes, task.lang, project.riskyPaths)
       : [text.unreadable];
+    if (this.stopping.has(task.id)) reasons.push(text.stopAsked);
     if (report.risk === 'risky')
       reasons.push(...(report.riskReasons.length ? report.riskReasons : [text.agentSays]));
     return [...new Set(reasons)];
   }
 
-  private async fetchFiles(task: BridgeTask) {
+  private places() {
+    return Object.fromEntries(
+      Object.entries(this.deps.config.projects)
+        .filter(([, project]) => !project.desk)
+        .map(([name, { path, folders, scope }]) => [name, { path, folders, scope }]),
+    );
+  }
+
+  private async fetchFiles(task: BridgeTask): Promise<Attachment[]> {
     if (!task.files.length) return [];
     const folder = join(this.deps.filesRoot, String(task.id));
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    const paths: string[] = [];
+    const found: Attachment[] = [];
     for (const file of task.files) {
       // The name comes from a chat message: keep only a harmless last part.
       const name = basename(file.name)
         .replace(/[^\p{L}\p{N}._-]+/gu, '_')
         .replace(/^\.+/, '');
-      const path = join(folder, `${file.index}-${name || 'file'}`);
-      await writeFile(path, await this.deps.download(task.id, file.index), { mode: 0o600 });
-      paths.push(path);
+      const bytes = await this.deps.download(task.id, file.index);
+      // The preview of a sticker can be a JPEG, and a picture has to be called what it is.
+      const jpeg = file.kind === 'sticker' && bytes[0] === 0xff && bytes[1] === 0xd8;
+      const path = join(
+        folder,
+        `${file.index}-${(jpeg ? name.replace(/\.\w+$/, '.jpg') : name) || 'file'}`,
+      );
+      await writeFile(path, bytes, { mode: 0o600 });
+      const { kind, quoted } = file;
+      if (!isMoving(file)) {
+        found.push({ path, kind, quoted });
+        continue;
+      }
+      const clip = await this.deps.stills?.(path, kind ? 3 : 8).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message.split('\n')[0]! : '';
+        this.deps.log?.(`task ${task.id}: no stills: ${scrub(reason)}`);
+        return null;
+      });
+      found.push({ path, kind, quoted, stills: clip?.files ?? null, seconds: clip?.seconds });
     }
-    return paths;
+    return found;
   }
 }

@@ -50,13 +50,10 @@ export default async function SecurityPage() {
                   ),
                 ],
                 [
+                  t('توقف، کار را برنمی‌گرداند', 'Stopping doesn’t undo'),
                   t(
-                    'کارِ در حال انجام را نمی‌شود از تلگرام متوقف کرد',
-                    'Running work can’t be stopped from Telegram',
-                  ),
-                  t(
-                    'کارهای در صف لغو می‌شوند. برای متوقف کردن کارِ در حال انجام باید T3 را باز کنید.',
-                    'Queued tasks can be cancelled. To stop one that is running, open T3.',
+                    'کارِ در حال انجام را می‌شود متوقف کرد و چیزی منتشر نمی‌شود، ولی تغییرهای نیمه‌کاره در پروژه می‌ماند. انتشاری که شروع شده متوقف نمی‌شود.',
+                    'Running work can be stopped and nothing is released, but half-finished changes stay in the project. A release that has started is not stopped.',
                   ),
                 ],
                 [

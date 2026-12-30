@@ -207,6 +207,32 @@ test.describe('panel', () => {
     await expect(page.getByText('Confirmed by Owner')).toBeVisible();
   });
 
+  test('shows pictures of the result and stops running work', async ({ page }) => {
+    await signIn(page);
+    await connect(page);
+    await write('Make the header blue');
+    await runner({ type: 'started', taskId: 1, threadId: 't' });
+    await call('shot', { taskId: 1, place: 0 });
+    await result(1, { message: 'It is blue.', images: [{ caption: 'On a phone' }] });
+    await page.goto('/app/tasks');
+    await page.getByRole('link', { name: /Make the header blue/ }).click();
+    const picture = page.getByRole('img', { name: 'On a phone' });
+    await expect(picture).toBeVisible();
+    expect(await picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    await page.getByRole('button', { name: 'Enlarge: On a phone' }).click();
+    await expect(page.getByRole('dialog', { name: 'On a phone' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await write('Rewrite everything');
+    await runner({ type: 'started', taskId: 2, threadId: 't2' });
+    await page.goto('/app/tasks');
+    await page.getByRole('link', { name: /Rewrite everything/ }).click();
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await expect(page.getByText('Asked it to stop')).toBeVisible();
+    await result(2, { status: 'stopped', message: '' });
+    await expect(page.getByText('Stopped. Nothing was released')).toBeVisible({ timeout: 12_000 });
+  });
+
   test('sends a request and finds it again', async ({ page }) => {
     await signIn(page);
     await connect(page);

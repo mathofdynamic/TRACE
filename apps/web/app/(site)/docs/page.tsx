@@ -18,7 +18,7 @@ export default async function DocsPage() {
   const nav = [
     ['connect', t('وصل کردن گروه', 'Connect a group')],
     ['ask', t('فرستادن کار', 'Send work')],
-    ['confirm', t('تأیید و انتشار', 'Confirm and ship')],
+    ['confirm', t('نتیجه، تأیید و انتشار', 'Result, confirmation and release')],
     ['commands', t('دستورها', 'Commands')],
     ['reports', t('گزارش‌ها', 'Reports')],
     ['projects', t('اضافه کردن پروژه', 'Add a project')],
@@ -95,8 +95,8 @@ export default async function DocsPage() {
               <ul className="dots">
                 <li>
                   {t(
-                    'پیام در بخش عمومی، تاپیک تازه باز می‌کند.',
-                    'A message in General opens a new topic.',
+                    'پیام در بخش عمومی، تاپیک تازه باز می‌کند. اگر هر تاپیک پروژهٔ خودش را دارد، می‌توانید در پنل یک دستیار به بخش عمومی وصل کنید: جواب می‌دهد و کارها را به تاپیک درست می‌سپارد.',
+                    'A message in General opens a new topic. If every topic has its own project, you can connect an assistant to General in the panel: it answers and passes work on to the right topic.',
                   )}
                 </li>
                 <li>
@@ -107,8 +107,14 @@ export default async function DocsPage() {
                 </li>
                 <li>
                   {t(
-                    'عکس، فایل (تا ۲۰ مگابایت) و پیام صوتی هم می‌توانید بفرستید.',
-                    'You can send images, files (up to 20 MB) and voice messages.',
+                    'عکس، ویدیو، فایل (تا ۲۰ مگابایت) و پیام صوتی هم می‌توانید بفرستید. ایجنت از ویدیو و گیف چند تصویر می‌بیند و صدایشان را نمی‌شنود.',
+                    'You can send images, videos, files (up to 20 MB) and voice messages. Of a video or GIF the agent sees a few still pictures and does not hear the sound.',
+                  )}
+                </li>
+                <li>
+                  {t(
+                    'روی یک پیام قدیمی‌تر جواب بدهید تا ایجنت بداند منظورتان کدام است.',
+                    'Reply to an older message and the agent knows which one you mean.',
                   )}
                 </li>
                 <li>
@@ -120,7 +126,15 @@ export default async function DocsPage() {
               </ul>
             </section>
             <section id="confirm">
-              <h2 className="h3">{t('تأیید و انتشار', 'Confirm and ship')}</h2>
+              <h2 className="h3">
+                {t('نتیجه، تأیید و انتشار', 'Result, confirmation and release')}
+              </h2>
+              <p>
+                {t(
+                  'جواب در همان تاپیک می‌آید. اگر نتیجه دیدنی باشد، ایجنت چند عکس از آن هم می‌فرستد.',
+                  'The answer arrives in the same topic. When there is something to see, the agent adds a few pictures of it.',
+                )}
+              </p>
               <p>
                 {t(
                   'کار عادی خودش منتشر می‌شود. اگر دیتابیس، ورود، پرداخت، تنظیمات سرور یا فایل‌های محرمانه تغییر کرده باشد، دو دکمه در تاپیک می‌آید و هر عضوی می‌تواند جواب بدهد. اولین جواب حساب است.',
@@ -138,6 +152,13 @@ export default async function DocsPage() {
                       t(
                         'سرور وصل است؟ چه چیزی در حال انجام است؟ چند کار در صف است؟',
                         'Is the server online, what is running and how much is queued?',
+                      ),
+                    ],
+                    [
+                      '/stop',
+                      t(
+                        'کار در حال انجام این تاپیک را متوقف می‌کند. انتشاری که شروع شده متوقف نمی‌شود.',
+                        'Stops the running task of this topic, but not a release that has started.',
                       ),
                     ],
                     [

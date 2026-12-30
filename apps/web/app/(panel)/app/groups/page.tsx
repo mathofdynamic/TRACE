@@ -92,7 +92,7 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
           {each ? t('هر تاپیک، پروژهٔ خودش', 'One project per topic') : group.project}
         </span>
       </div>
-      {each && !group.topics.length && (
+      {each && group.topics.length < 2 && (
         <div className="set">
           <p>
             {t(
@@ -104,7 +104,19 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
       )}
       {group.topics.map((topic) => (
         <div className="set" key={topic.topicId}>
-          <h3 dir="auto">{topic.title}</h3>
+          {topic.topicId ? (
+            <h3 dir="auto">{topic.title}</h3>
+          ) : (
+            <div>
+              <h3 dir="auto">{topic.title}</h3>
+              <p>
+                {t(
+                  'با پروژهٔ general، دستیار جواب می‌دهد و کارها را به تاپیک‌ها می‌سپارد',
+                  'With the project “general”, an assistant answers and passes work on to the topics',
+                )}
+              </p>
+            </div>
+          )}
           <Pick
             end
             label={t(`پروژهٔ ${topic.title}`, `Project of ${topic.title}`)}
