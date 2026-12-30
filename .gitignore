@@ -52,3 +52,7 @@ tests/fixtures/trace-project/.trace/*
 !tests/fixtures/trace-project/.trace/README.md
 !tests/fixtures/trace-project/.trace/schema-version
 !tests/fixtures/trace-project/.trace/config.yml
+
+# Local Worker secrets
+.dev.vars
+.dev.vars.*

@@ -1,0 +1,15 @@
+# User service: ~/.config/systemd/user/trace-runner.service
+[Unit]
+Description=TRACE Runner (connects Telegram topics to T3 threads)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/trace-runner/node %h/.local/share/trace-runner/trace-runner.mjs run
+# t3 and git must be found here
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

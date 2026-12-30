@@ -1,0 +1,114 @@
+import { z } from 'zod';
+import type { Facts, Lang, Outcome, TaskKind } from './index.js';
+
+/** What the web panel reads from the relay, and what it may ask the relay to do. */
+export type TaskState =
+  | 'collecting'
+  | 'queued'
+  | 'sent'
+  | 'running'
+  | 'confirm'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | 'expired';
+
+export type PanelTask = {
+  id: number;
+  kind: TaskKind;
+  author: string;
+  text: string;
+  lang: Lang;
+  state: TaskState;
+  /** Set once the agent answered. */
+  outcome: Outcome['status'] | null;
+  message: string | null;
+  links: string[];
+  reasons: string[];
+  shipped: boolean;
+  facts: Facts | null;
+  karchin: string | null;
+  confirmedBy: string | null;
+  attempts: number;
+  lastError: string | null;
+  files: Array<{ name: string; image: boolean }>;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+};
+
+export type PanelTopic = {
+  chatId: number;
+  topicId: number;
+  title: string;
+  group: string;
+  project: string;
+  link: string | null;
+  tasks: PanelTask[];
+};
+
+export type PanelOverlap = {
+  at: number;
+  project: string;
+  files: string[];
+  total: number;
+  topics: Array<{ chatId: number; topicId: number; title: string }>;
+};
+
+export type PanelGroup = {
+  chatId: number;
+  title: string;
+  project: string;
+  pairedAt: number;
+  reportOn: boolean;
+  /** Minutes after midnight in `timeZone`. */
+  reportAt: number;
+};
+
+export type PanelRunner = {
+  online: boolean;
+  name: string | null;
+  seenAt: number | null;
+  projects: string[];
+  candidates: string[];
+};
+
+export type PanelState = {
+  now: number;
+  timeZone: string;
+  runner: PanelRunner;
+  groups: PanelGroup[];
+  topics: PanelTopic[];
+  overlaps: PanelOverlap[];
+};
+
+const chat = z.number().int();
+const topic = z.number().int().min(0);
+const by = z.string().min(1).max(100);
+const taskId = z.number().int().positive();
+
+export const panelActionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('confirm'), taskId, by }),
+  z.object({ type: z.literal('decline'), taskId, by }),
+  z.object({ type: z.literal('cancel'), taskId }),
+  z.object({ type: z.literal('retry'), taskId }),
+  z.object({
+    type: z.literal('send'),
+    chatId: chat,
+    /** Null opens a new topic. */
+    topicId: topic.nullable(),
+    text: z.string().trim().min(1).max(8_000),
+    by,
+  }),
+  z.object({ type: z.literal('pair'), project: z.string().regex(/^[\w.-]{1,80}$/) }),
+  z.object({ type: z.literal('unpair'), chatId: chat }),
+  z.object({
+    type: z.literal('report'),
+    chatId: chat,
+    on: z.boolean(),
+    at: z.number().int().min(0).max(1439),
+  }),
+  z.object({ type: z.literal('enable_project'), name: z.string().regex(/^[\w.-]{1,80}$/) }),
+]);
+export type PanelAction = z.infer<typeof panelActionSchema>;
+export type PanelActionResult = { ok: true; code?: string } | { ok: false; error: string };

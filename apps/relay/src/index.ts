@@ -1,0 +1,220 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  panelActionSchema,
+  runnerMessageSchema,
+  type Lang,
+  type PanelAction,
+  type RelayMessage,
+} from '@trace/bridge';
+import { Hub, type SqlValue } from './hub.js';
+import { createTelegram, type TgUpdate } from './telegram.js';
+
+type Env = {
+  HUB: DurableObjectNamespace<HubObject>;
+  TELEGRAM_BOT_TOKEN: string;
+  TELEGRAM_WEBHOOK_SECRET: string;
+  RUNNER_TOKEN: string;
+  /** Held by the web panel. It can read tasks and answer confirmations. */
+  PANEL_TOKEN?: string;
+  AI?: Ai;
+  TIME_ZONE?: string;
+  /** Only for local tests against a fake Telegram. */
+  TELEGRAM_API_BASE?: string;
+};
+
+export class HubObject extends DurableObject<Env> {
+  private readonly hub: Hub;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    this.hub = new Hub({
+      sql: <T>(query: string, ...params: SqlValue[]) =>
+        ctx.storage.sql.exec(query, ...params).toArray() as T[],
+      telegram: createTelegram(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_API_BASE),
+      sendToRunner: (message) => this.sendToRunner(message),
+      runnerOnline: () => this.sockets().length > 0,
+      now: () => Date.now(),
+      transcribe: (fileId, lang) => this.transcribe(fileId, lang),
+      timeZone: env.TIME_ZONE ?? 'Asia/Tehran',
+      wakeAt: (time) => void ctx.storage.setAlarm(time),
+    });
+  }
+
+  private sockets() {
+    return this.ctx.getWebSockets('runner').filter((s) => s.readyState === WebSocket.OPEN);
+  }
+
+  private sendToRunner(message: RelayMessage) {
+    const socket = this.sockets().at(-1);
+    if (!socket) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  telegramUpdate(update: TgUpdate) {
+    return this.hub.handleUpdate(update);
+  }
+
+  pairCode(project: string) {
+    return this.hub.createPairCode(project);
+  }
+
+  panelState(days: number) {
+    return this.hub.panelState(days);
+  }
+
+  panelTopic(chatId: number, topicId: number) {
+    return this.hub.panelTopic(chatId, topicId);
+  }
+
+  panelAction(action: PanelAction) {
+    return this.hub.panelAction(action);
+  }
+
+  private async transcribe(fileId: string, language: Lang) {
+    try {
+      const audio = await this.download(fileId);
+      if (!audio?.ok || !this.env.AI) return null;
+      const bytes = new Uint8Array(await audio.arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 32_768)
+        binary += String.fromCharCode(...bytes.subarray(i, i + 32_768));
+      const result = (await this.env.AI.run('@cf/openai/whisper-large-v3-turbo', {
+        audio: btoa(binary),
+        language,
+      })) as { text?: string };
+      return result.text ?? null;
+    } catch {
+      console.warn('A voice message could not be transcribed');
+      return null;
+    }
+  }
+
+  async taskFile(taskId: number, index: number) {
+    const file = this.hub.file(taskId, index);
+    if (!file) return new Response('Not found', { status: 404 });
+    const download = await this.download(file.fileId);
+    if (!download?.ok) return new Response('File is not available', { status: 502 });
+    return new Response(download.body, {
+      headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+    });
+  }
+
+  private async download(fileId: string) {
+    const base = this.env.TELEGRAM_API_BASE ?? 'https://api.telegram.org';
+    const reply = await createTelegram(this.env.TELEGRAM_BOT_TOKEN, base)('getFile', {
+      file_id: fileId,
+    });
+    const path = reply.ok ? (reply.result as { file_path?: string }).file_path : undefined;
+    return path ? fetch(`${base}/file/bot${this.env.TELEGRAM_BOT_TOKEN}/${path}`) : null;
+  }
+
+  override async fetch() {
+    const pair = new WebSocketPair();
+    for (const old of this.ctx.getWebSockets('runner')) old.close(4000, 'Replaced');
+    this.ctx.acceptWebSocket(pair[1], ['runner']);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
+    if (typeof data !== 'string') return;
+    let json: unknown;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const message = runnerMessageSchema.safeParse(json);
+    if (!message.success) {
+      console.warn('Ignored a runner message with an unknown shape');
+      return;
+    }
+    await this.hub.handleRunner(message.data);
+  }
+
+  override async webSocketClose(socket: WebSocket, code: number) {
+    socket.close(code === 1005 || code === 1006 ? 1000 : code);
+    if (!this.sockets().some((other) => other !== socket)) this.hub.runnerLeft();
+  }
+
+  override async alarm() {
+    await this.hub.advance();
+  }
+}
+
+async function same(actual: string | null, expected: string | undefined) {
+  if (!actual || !expected) return false;
+  const encoder = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(actual)),
+    crypto.subtle.digest('SHA-256', encoder.encode(expected)),
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+const chatPath = /^\/panel\/topics\/(-?\d+)\/(\d+)$/;
+const filePath = /^\/panel\/files\/(\d+)\/(\d+)$/;
+
+async function panel(request: Request, url: URL, hub: DurableObjectStub<HubObject>) {
+  if (request.method === 'POST' && url.pathname === '/panel/actions') {
+    const action = panelActionSchema.safeParse(await request.json().catch(() => null));
+    if (!action.success) return Response.json({ ok: false, error: 'invalid' }, { status: 400 });
+    return Response.json(await hub.panelAction(action.data));
+  }
+  if (request.method !== 'GET') return new Response('Not found', { status: 404 });
+  if (url.pathname === '/panel/state') {
+    const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 7, 1), 92);
+    return Response.json(await hub.panelState(days));
+  }
+  const topic = chatPath.exec(url.pathname);
+  if (topic) {
+    const found = await hub.panelTopic(Number(topic[1]), Number(topic[2]));
+    return found ? Response.json(found) : new Response('Not found', { status: 404 });
+  }
+  const file = filePath.exec(url.pathname);
+  if (file) return hub.taskFile(Number(file[1]), Number(file[2]));
+  return new Response('Not found', { status: 404 });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const hub = env.HUB.get(env.HUB.idFromName('main'));
+
+    if (url.pathname === '/health') return Response.json({ service: 'relay', status: 'ok' });
+
+    if (url.pathname === '/telegram' && request.method === 'POST') {
+      const secret = request.headers.get('x-telegram-bot-api-secret-token');
+      if (!(await same(secret, env.TELEGRAM_WEBHOOK_SECRET)))
+        return new Response('Unauthorized', { status: 401 });
+      await hub.telegramUpdate((await request.json()) as TgUpdate);
+      return new Response('ok');
+    }
+
+    const bearer = request.headers.get('authorization')?.replace(/^Bearer /, '') ?? null;
+    if (url.pathname.startsWith('/panel/')) {
+      if (!(await same(bearer, env.PANEL_TOKEN)))
+        return new Response('Unauthorized', { status: 401 });
+      return panel(request, url, hub);
+    }
+    if (!(await same(bearer, env.RUNNER_TOKEN)))
+      return new Response('Unauthorized', { status: 401 });
+
+    if (url.pathname === '/runner' && request.headers.get('upgrade') === 'websocket')
+      return hub.fetch(request);
+    if (url.pathname === '/pair' && request.method === 'POST') {
+      const { project } = (await request.json()) as { project?: unknown };
+      if (typeof project !== 'string' || !/^[\w.-]{1,80}$/.test(project))
+        return new Response('Invalid project', { status: 400 });
+      return Response.json(await hub.pairCode(project));
+    }
+    const file = /^\/files\/(\d+)\/(\d+)$/.exec(url.pathname);
+    if (file) return hub.taskFile(Number(file[1]), Number(file[2]));
+    return new Response('Not found', { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;

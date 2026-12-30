@@ -1,0 +1,17 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "trace-relay",
+  "account_id": "c5d6cf110905c91fc3eed1abaf8236a2",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-08",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "HubObject" }],
+  },
+  // Speech to text for voice messages
+  "ai": { "binding": "AI" },
+  "vars": { "TIME_ZONE": "Asia/Tehran" },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HubObject"] }],
+  // Secrets, never stored here: TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, RUNNER_TOKEN, PANEL_TOKEN
+}

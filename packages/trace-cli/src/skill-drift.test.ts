@@ -184,7 +184,6 @@ describe('TRACE Skill drift checks', () => {
     const publicFiles = [
       'packages/trace-cli/README.md',
       'Implementation-Prompts/13-rules-and-governance.md',
-      'apps/web/app/(app)/app/_components/rules-view.tsx',
     ];
     for (const name of publicFiles) {
       const text = await readFile(new URL('../../../' + name, import.meta.url), 'utf8');

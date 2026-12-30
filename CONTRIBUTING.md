@@ -1,6 +1,6 @@
 # Contributing to TRACE
 
-TRACE is built in ordered implementation phases. Read the root `AGENTS.md`, the product and technical documents, the design specification, the implementation roadmap, and the current phase prompt before making changes.
+Read the root `AGENTS.md`, `README.md` and `DOC/design.md` before making changes.
 
 ## Local prerequisites
 
@@ -22,7 +22,7 @@ Available foundation commands include `pnpm install`, `pnpm db:migrate`, `pnpm t
 - Add tests with implementation changes.
 - Preserve strict typing, tenant isolation, evidence provenance, and artifact portability.
 - Run the phase validation commands and report exact outcomes.
-- UI changes must follow the TRACE design specification, support keyboard and reduced-motion use, and include responsive states.
+- UI changes must follow `DOC/design.md`, support keyboard and reduced-motion use, and include responsive states.
 - Migrations must be reviewed, reversible or forward-fixable, and tested from an empty database.
 - Never commit secrets, local environment files, generated `.trace/` runtime output, source-code dumps, or private model conversations.
 
