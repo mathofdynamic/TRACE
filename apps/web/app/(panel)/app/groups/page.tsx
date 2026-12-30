@@ -2,7 +2,7 @@
 
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
-import type { PanelGroup } from '@trace/bridge';
+import { eachTopic, type PanelGroup } from '@trace/bridge';
 import { Icon } from '../../../../ui/icon';
 import { useLang } from '../../../../ui/preferences';
 import { usePanel } from '../_ui/data';
@@ -29,8 +29,8 @@ function Groups() {
           <h1>{t('گروه‌های تلگرام', 'Telegram groups')}</h1>
           <p>
             {t(
-              'هر گروه به یک پروژه وصل است. هر عضو گروه می‌تواند کار بفرستد.',
-              'Each group belongs to one project. Every member can send work.',
+              'گروه به یک پروژه وصل است، یا هر تاپیکش به پروژهٔ خودش. هر عضو گروه می‌تواند کار بفرستد.',
+              'A group belongs to one project, or each of its topics to its own. Every member can send work.',
             )}
           </p>
         </div>
@@ -73,6 +73,7 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
   const format = useFormat(state?.timeZone);
   const [asking, setAsking] = useState(false);
   const count = state!.topics.filter((topic) => topic.chatId === group.chatId).length;
+  const each = group.project === eachTopic;
   const times = half.includes(group.reportAt)
     ? half
     : [...half, group.reportAt].sort((a, b) => a - b);
@@ -87,8 +88,49 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
     <section className="card group rise" style={order(i)}>
       <div className="card-head">
         <span dir="auto">{group.title || t('گروه بی‌نام', 'Unnamed group')}</span>
-        <span className="muted">{group.project}</span>
+        <span className="muted">
+          {each ? t('هر تاپیک، پروژهٔ خودش', 'One project per topic') : group.project}
+        </span>
       </div>
+      {each && !group.topics.length && (
+        <div className="set">
+          <p>
+            {t(
+              'در هر تاپیک یک پیام بنویسید تا اینجا دیده شود.',
+              'Write a message in each topic and it shows up here.',
+            )}
+          </p>
+        </div>
+      )}
+      {group.topics.map((topic) => (
+        <div className="set" key={topic.topicId}>
+          <h3 dir="auto">{topic.title}</h3>
+          <Pick
+            end
+            label={t(`پروژهٔ ${topic.title}`, `Project of ${topic.title}`)}
+            value={topic.project ?? ''}
+            options={[
+              ['', t('وصل نیست', 'Not connected')],
+              ...[
+                ...new Set([...state!.runner.projects, ...(topic.project ? [topic.project] : [])]),
+              ].map((name): [string, string] => [name, name]),
+            ]}
+            onChange={(name) =>
+              void act(
+                {
+                  type: 'link',
+                  chatId: group.chatId,
+                  topicId: topic.topicId,
+                  project: name || null,
+                },
+                name
+                  ? t(`«${topic.title}» وصل شد`, `“${topic.title}” is connected`)
+                  : t(`«${topic.title}» قطع شد`, `“${topic.title}” is disconnected`),
+              )
+            }
+          />
+        </div>
+      ))}
       <div className="set">
         <div>
           <h3>{t('گزارش روزانه در گروه', 'Daily report in the group')}</h3>
@@ -167,7 +209,7 @@ function Connect({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [code, setCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const before = useRef(new Map<number, string>());
-  const project = projects.includes(chosen) ? chosen : (projects[0] ?? '');
+  const project = chosen === eachTopic || projects.includes(chosen) ? chosen : (projects[0] ?? '');
   // A group is new when it was not there, or belonged to another project, when the code was made.
   const joined = code
     ? state?.groups.find((group) => before.current.get(group.chatId) !== group.project)
@@ -215,7 +257,10 @@ function Connect({ open, onClose }: { open: boolean; onClose: () => void }) {
               label={t('پروژه', 'Project')}
               value={project}
               onChange={setChosen}
-              options={projects.map((name) => [name, name])}
+              options={[
+                ...projects.map((name): [string, string] => [name, name]),
+                [eachTopic, t('چند پروژه، هر تاپیک یکی', 'Several, one per topic')],
+              ]}
             />
           </div>
           <div className="dialog-foot">

@@ -20,7 +20,7 @@ import {
   taskMarker,
   type AgentResult,
 } from './prompt.js';
-import { readWork, riskReasons, sharedFiles, type Work } from './risk.js';
+import { readWork, riskReasons, sharedFiles, snapshot, type Snapshot, type Work } from './risk.js';
 import { scrub } from './scrub.js';
 import type { Threads } from './threads.js';
 
@@ -33,6 +33,7 @@ export type RunnerDeps = {
   download: (taskId: number, index: number) => Promise<Uint8Array>;
   filesRoot: string;
   work?: typeof readWork;
+  look?: (folder: string) => Promise<Snapshot | undefined>;
   pause?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
 };
@@ -47,6 +48,9 @@ const words = {
     noProject: 'این پروژه روی سرور تنظیم نشده است.',
     threadGone:
       'گفت‌وگوی این تاپیک در T3 حذف شده بود، پس این کار متوقف شد. پیام بعدی یک گفت‌وگوی تازه شروع می‌کند.',
+    linkedGone:
+      'گفت‌وگویی که این تاپیک به آن وصل است دیگر در T3 نیست، پس این کار متوقف شد. صاحب پروژه باید تاپیک را دوباره وصل کند.',
+    askedOwner: 'ایجنت داخل T3 سؤالی پرسیده. صاحب پروژه باید همان‌جا جواب بدهد.',
     askedInApp: 'ایجنت داخل برنامه سؤالی پرسیده و منتظر جواب است. جواب را همین‌جا بنویسید.',
     unreadable: 'نتوانستم تغییرات را بررسی کنم',
     agentSays: 'ایجنت این کار را پرریسک دانسته',
@@ -56,6 +60,9 @@ const words = {
     noProject: 'This project is not set up on the server.',
     threadGone:
       'This topic’s conversation was deleted in T3, so this task stopped. The next message starts a new conversation.',
+    linkedGone:
+      'The conversation this topic is connected to is no longer in T3, so this task stopped. The owner has to connect the topic again.',
+    askedOwner: 'The agent asked something inside T3. The owner has to answer it there.',
     askedInApp: 'The agent asked something inside the app and is waiting. Please answer here.',
     unreadable: 'The changes could not be checked',
     agentSays: 'The agent rated this as risky',
@@ -76,6 +83,8 @@ export class Runner {
   private readonly open = new Set<number>();
   private running = 0;
   private readonly line: Array<() => void> = [];
+  /** Tasks for the same existing conversation go one after another. */
+  private readonly lanes = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: RunnerDeps) {}
 
@@ -101,6 +110,7 @@ export class Runner {
       return;
     }
     this.open.add(task.id);
+    const leave = await this.enter(this.deps.config.projects[task.project]?.threadId);
     if (this.running >= this.deps.config.maxParallel)
       await new Promise<void>((resolve) => this.line.push(resolve));
     this.running += 1;
@@ -121,7 +131,21 @@ export class Runner {
       this.running -= 1;
       this.open.delete(task.id);
       this.line.shift()?.();
+      leave();
     }
+  }
+
+  private async enter(lane: string | undefined) {
+    if (!lane) return () => undefined;
+    let leave = () => undefined as void;
+    const mine = new Promise<void>((resolve) => (leave = resolve));
+    const before = this.lanes.get(lane);
+    this.lanes.set(lane, mine);
+    await before;
+    return () => {
+      if (this.lanes.get(lane) === mine) this.lanes.delete(lane);
+      leave();
+    };
   }
 
   private clean(outcome: Outcome): Outcome {
@@ -152,6 +176,8 @@ export class Runner {
     let entry: JournalEntry = {
       ...journal.get(task.id),
       ...(task.threadId ? { threadId: task.threadId } : {}),
+      // Decided on this machine, so nothing from outside can point a topic at another conversation.
+      ...(project.threadId ? { threadId: project.threadId } : {}),
     };
     // A restart in the middle of shipping must continue shipping, not repeat the request.
     if (!entry.runId)
@@ -162,6 +188,7 @@ export class Runner {
             : await this.hand(task, project, entry);
       } catch (error) {
         if (!(error instanceof ThreadGone)) throw error;
+        if (project.threadId) return plain('failed', words[task.lang].linkedGone);
         // A release belongs to work that is gone with its conversation; a request can start anew.
         if (task.kind !== 'request' || entry.shipping)
           return plain('failed', words[task.lang].threadGone);
@@ -227,6 +254,8 @@ export class Runner {
   /** Gives the task to the agent exactly once, also when an earlier try crashed halfway. */
   private async hand(task: BridgeTask, project: ProjectConfig, entry: JournalEntry) {
     const { driver } = this.deps;
+    if (project.threadId && (await driver.asking(project.threadId)))
+      throw new AgentUnavailable('The conversation is waiting for its owner to answer a question');
     if (task.kind !== 'request') {
       if (!entry.threadId) throw new Error('A shipping step needs an existing thread');
       const message =
@@ -241,7 +270,12 @@ export class Runner {
     const message = requestPrompt(task, files, {
       first: !entry.threadId,
       interrupted: Boolean(entry.interrupted),
+      linked: project.threadId ? { scope: project.scope } : undefined,
     });
+    if (project.threadId && !entry.since) {
+      const folder = await this.remember(task, project, project.threadId);
+      if (folder) entry = { ...entry, since: await (this.deps.look ?? snapshot)(folder) };
+    }
     if (entry.threadId)
       return this.deliver(task, entry, taskMarker(task.id), () =>
         driver.send(entry.threadId!, message),
@@ -298,13 +332,19 @@ export class Runner {
         run = await driver.check(entry.threadId!, entry.runId!);
         blind = 0;
       } catch (error) {
-        if (error instanceof ThreadGone) return { outcome: plain('failed', text.threadGone) };
+        if (error instanceof ThreadGone)
+          return {
+            outcome: plain('failed', project.threadId ? text.linkedGone : text.threadGone),
+          };
         if (!(error instanceof AgentUnavailable)) throw error;
         blind += 1;
         await pause(Math.min(blind * 5_000, 60_000));
         continue;
       }
-      if (run.state === 'waiting') return { outcome: plain('question', text.askedInApp) };
+      if (run.state === 'waiting')
+        return {
+          outcome: plain('question', project.threadId ? text.askedOwner : text.askedInApp),
+        };
       if (run.state === 'finished') {
         const report = parseResult(run.reply);
         if (report) return { report };
@@ -336,6 +376,17 @@ export class Runner {
    */
   private async remember(task: BridgeTask, project: ProjectConfig, threadId: string) {
     const { threads, driver } = this.deps;
+    if (project.threadId) {
+      // Its own separate folder when it has one, otherwise the project's.
+      const folder = await driver.workspace(threadId).catch(() => undefined);
+      if (folder === undefined) return undefined;
+      await threads.set(threadId, {
+        project: task.project,
+        folder: folder ?? project.path,
+        taskId: task.id,
+      });
+      return folder ?? project.path;
+    }
     const known = threads.get(threadId);
     let folder = project.worktreeBase
       ? known?.folder === project.path
@@ -356,9 +407,12 @@ export class Runner {
   ): Promise<Work | null> {
     const folder = await this.remember(task, project, threadId);
     if (!folder) return null;
+    const since = this.deps.journal.get(task.id)?.since;
+    if (project.threadId && !since) return null;
     return (this.deps.work ?? readWork)(folder, project.worktreeBase ?? 'origin/HEAD', {
       shippedHead: this.deps.threads.get(threadId)?.shippedHead,
       fetch,
+      since,
     });
   }
 
@@ -389,7 +443,9 @@ export class Runner {
 
   private risks(task: BridgeTask, project: ProjectConfig, work: Work | null, report: AgentResult) {
     const text = words[task.lang];
-    const reasons = work
+    // Several repositories in one folder hide their changes from us: seeing nothing is no proof.
+    const visible = work && (!project.threadId || work.changes.length > 0);
+    const reasons = visible
       ? riskReasons(work.changes, task.lang, project.riskyPaths)
       : [text.unreadable];
     if (report.risk === 'risky')

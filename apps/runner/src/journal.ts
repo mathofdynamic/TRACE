@@ -12,6 +12,8 @@ const entrySchema = z.object({
   sending: z.boolean().optional(),
   /** The agent has already been told to ship. */
   shipping: z.boolean().optional(),
+  /** How a shared folder looked before this task, to tell its changes from older ones. */
+  since: z.object({ commit: z.string(), untracked: z.record(z.string(), z.string()) }).optional(),
   /** A previous attempt stopped midway. */
   interrupted: z.boolean().optional(),
   outcome: outcomeSchema.optional(),

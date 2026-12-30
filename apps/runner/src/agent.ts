@@ -23,6 +23,8 @@ export type AgentDriver = {
   find(threadId: string, marker: string): Promise<Started | null>;
   findStarted(project: ProjectConfig, title: string): Promise<Started | null>;
   workspace(threadId: string): Promise<string | null>;
+  /** The conversation waits for its owner; a message now would count as the answer. */
+  asking(threadId: string): Promise<boolean>;
 };
 
 /** The agent app could not be reached or refused for a reason that may pass. */
@@ -142,6 +144,9 @@ export function createT3Driver(exec: Exec = runT3): AgentDriver {
     },
     async workspace(threadId) {
       return (await show(threadId, 1)).thread.worktreePath;
+    },
+    async asking(threadId) {
+      return Boolean((await show(threadId, 1)).thread.pendingRequestCount);
     },
   };
 }

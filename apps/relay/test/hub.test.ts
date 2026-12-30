@@ -594,7 +594,145 @@ describe('upgrade', () => {
       });
     make();
     expect(make().panelState(1).groups).toEqual([
-      { chatId: -1, title: 'Old', project: 'trace', pairedAt: 5, reportOn: true, reportAt: 1260 },
+      {
+        chatId: -1,
+        title: 'Old',
+        project: 'trace',
+        pairedAt: 5,
+        reportOn: true,
+        reportAt: 1260,
+        topics: [],
+      },
     ]);
+  });
+});
+
+describe('a group where every topic has its own project', () => {
+  const name = (title: string) => ({ reply_to_message: { forum_topic_created: { name: title } } });
+  async function many() {
+    const s = setup();
+    await s.hub.handleRunner({
+      type: 'hello',
+      protocol: 1,
+      name: 'pc',
+      projects: ['shop', 'crm', 'blog'],
+      candidates: [],
+    });
+    const made = await s.hub.panelAction({ type: 'pair', project: '*' });
+    await s.say(`/pair ${made.ok ? made.code : ''}`);
+    s.world.toRunner.length = 0;
+    s.world.calls.length = 0;
+    const link = (topicId: number, project: string | null, title?: string) =>
+      s.hub.panelAction({ type: 'link', chatId: chat.id, topicId, project, title });
+    const tasks = () => s.world.toRunner.flatMap((m) => (m.type === 'task' ? [m.task] : []));
+    const texts = () =>
+      s.world.calls.filter((c) => c.method === 'sendMessage').map((c) => String(c.payload.text));
+    return { s, link, tasks, texts };
+  }
+
+  it('sends each topic to its own project and keeps the topic names people chose', async () => {
+    const { s, link, tasks } = await many();
+    expect(await link(11, 'shop', 'SHOP')).toEqual({ ok: true });
+    await link(12, 'crm', 'CRM');
+    await s.say('bigger logo', { topic: 11 });
+    await s.say('new field', { topic: 12 });
+    expect(tasks().map((t) => [t.project, t.title])).toEqual([
+      ['shop', 'SHOP'],
+      ['crm', 'CRM'],
+    ]);
+    await s.hub.handleRunner({
+      type: 'result',
+      taskId: tasks()[0]!.id,
+      outcome: {
+        status: 'done',
+        message: 'ok',
+        links: [],
+        reasons: [],
+        shipped: false,
+        title: 'Another name',
+      },
+    });
+    expect(s.world.calls.some((c) => c.method === 'editForumTopic')).toBe(false);
+    const state = s.hub.panelState(1);
+    expect(state.groups[0]!.topics).toEqual([
+      { topicId: 11, title: 'SHOP', project: 'shop' },
+      { topicId: 12, title: 'CRM', project: 'crm' },
+    ]);
+    expect(state.topics.map((t) => t.project)).toEqual(['shop', 'crm']);
+  });
+
+  it('leaves General alone and says once that a topic is not connected', async () => {
+    const { s, tasks, texts } = await many();
+    await s.say('hello all');
+    expect(texts()).toEqual([]);
+    await s.say('hi', { topic: 13, ...name('Ideas') });
+    await s.say('hi again', { topic: 13 });
+    expect(texts()).toHaveLength(1);
+    expect(tasks()).toEqual([]);
+    expect(s.hub.panelState(1).groups[0]!.topics).toEqual([
+      { topicId: 13, title: 'Ideas', project: null },
+    ]);
+  });
+
+  it('lets topics that share one conversation take turns, and others run beside them', async () => {
+    const { s, link, tasks } = await many();
+    await link(11, 'shop');
+    await link(12, 'crm');
+    await link(13, 'blog');
+    for (const topic of [11, 12]) {
+      await s.say('intro', { topic });
+      const { id } = tasks().at(-1)!;
+      await s.hub.handleRunner({ type: 'started', taskId: id, threadId: 'shared' });
+      await s.hub.handleRunner({
+        type: 'result',
+        taskId: id,
+        outcome: { status: 'done', message: 'ok', links: [], reasons: [], shipped: false },
+      });
+    }
+    s.world.toRunner.length = 0;
+    for (const topic of [11, 12, 13]) await s.say('work', { topic });
+    expect(tasks().map((t) => t.project)).toEqual(['shop', 'blog']);
+    await s.hub.handleRunner({
+      type: 'result',
+      taskId: tasks()[0]!.id,
+      outcome: { status: 'done', message: 'ok', links: [], reasons: [], shipped: false },
+    });
+    expect(tasks().map((t) => t.project)).toEqual(['shop', 'blog', 'crm']);
+  });
+
+  it('does not move open work to another project', async () => {
+    const { s, link } = await many();
+    await link(11, 'shop');
+    await s.say('work', { topic: 11 });
+    expect(await link(11, 'crm')).toEqual({ ok: false, error: 'busy' });
+    expect(await link(11, 'nothing')).toEqual({ ok: false, error: 'unknown_project' });
+    expect(await link(11, 'shop')).toEqual({ ok: true });
+  });
+
+  it('can ask for something without showing the request, and refuses an unconnected topic', async () => {
+    const { s, link, tasks, texts } = await many();
+    await link(11, 'shop');
+    const send = (topicId: number | null) =>
+      s.hub.panelAction({
+        type: 'send',
+        chatId: chat.id,
+        topicId,
+        text: 'introduce it',
+        by: 'Owner',
+        quiet: true,
+      });
+    expect(await send(11)).toEqual({ ok: true });
+    expect(texts()).toEqual([]);
+    expect(tasks()).toHaveLength(1);
+    expect(await send(null)).toEqual({ ok: false, error: 'unknown_project' });
+  });
+
+  it('only accepts links in such a group', async () => {
+    const s = setup();
+    const { code } = s.hub.createPairCode('trace');
+    await s.say(`/pair ${code}`);
+    expect(
+      await s.hub.panelAction({ type: 'link', chatId: chat.id, topicId: 5, project: null }),
+    ).toEqual({ ok: false, error: 'changed' });
   });
 });

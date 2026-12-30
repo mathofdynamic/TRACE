@@ -13,7 +13,9 @@ Telegram group → Relay (Cloudflare Worker + Durable Object) ⇄ Runner (your s
 
 ## Rules
 
-- Only paired groups are heard. Everyone in a paired group may send work; there are no roles.
+- A group belongs to one project, or (`/pair` with a code for `*`) each of its topics to its own. In such a group the General topic and topics without a project never create work.
+- A project can point to an existing conversation with `threadId` in the runner's own `config.json`. Every topic of that project then continues it. This is set by hand on the server and never from outside, because the conversation also holds the owner's earlier messages. Its tasks take turns, a message never answers a question meant for the owner, and a release whose changes cannot be seen needs a confirmation.
+- Only paired groups are heard. The bot must be an admin, otherwise Telegram hides ordinary messages from it. Everyone in a paired group may send work; there are no roles.
 - A message in General opens a new topic. A message in a topic waits until the previous task there is over.
 - Voice messages are turned into text on Cloudflare and shown before the work starts.
 - The agent always stops before merging or deploying. The runner then reads the changed files itself:

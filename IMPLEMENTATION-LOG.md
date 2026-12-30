@@ -2271,3 +2271,14 @@
 - Verification: 520 web unit tests and 15 browser tests passed, with lint and types. The rendered font
   was read from the browser on every public and panel page at 1440 and 390 pixels: no Persian text fell
   back to another font and no page scrolled sideways.
+
+### One group, many projects
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-30
+- A group can give every topic its own project, chosen under Groups in the panel. A project can continue
+  an existing conversation instead of opening a new one per topic; that link lives only in the runner's
+  settings.
+- For existing conversations the runner compares with a snapshot taken before the task, so edits that
+  were already in the folder are not counted, and asks for a confirmation when it sees no changes at all.
+- Verification: 49 relay, 38 runner and 5 contract tests, 15 browser tests, lint and types.
