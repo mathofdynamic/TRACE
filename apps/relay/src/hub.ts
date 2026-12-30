@@ -631,7 +631,15 @@ export class Hub {
     sql(`UPDATE tasks SET state = 'queued' WHERE id = ? AND state = 'collecting'`, task.id);
     const queued = { ...task, topic_id: topicId, reply_id: replyId };
     await this.react(queued, '👀');
+    const other = sql<{ title: string }>(
+      `SELECT t.title FROM tasks a JOIN topics t ON t.chat_id = a.chat_id AND t.topic_id = a.topic_id
+       JOIN topics mine ON mine.thread_id = t.thread_id AND mine.chat_id = ? AND mine.topic_id = ?
+       WHERE a.state = 'confirm' LIMIT 1`,
+      task.chat_id,
+      topicId,
+    )[0]?.title;
     if (waiting) await this.post(queued, say[task.lang].waitsForConfirm);
+    else if (other) await this.post(queued, say[task.lang].waitsForOther(other));
     else if (!this.deps.runnerOnline()) await this.post(queued, say[task.lang].offline);
   }
 
@@ -988,7 +996,8 @@ export class Hub {
 
   /**
    * Per topic only the oldest open task may run; a confirmation in between holds the queue.
-   * Topics that share one conversation also take turns.
+   * Topics that share one conversation also take turns, and a confirmation holds them all: what
+   * people approve must still be exactly what is there when it ships.
    */
   private dispatch() {
     const { sql, now, sendToRunner } = this.deps;
@@ -999,13 +1008,15 @@ export class Hub {
        WHERE place = 1 AND next_at <= ? AND NOT EXISTS (
          SELECT 1 FROM tasks a WHERE a.chat_id = q.chat_id AND a.topic_id = q.topic_id
          AND a.state IN ('sent', 'running', 'confirm'))
-       ORDER BY id`,
+       ORDER BY priority DESC, id`,
       now(),
     );
     const taken = new Set(
       sql<{ thread_id: string }>(
         `SELECT DISTINCT t.thread_id FROM tasks a JOIN topics t ON t.chat_id = a.chat_id AND t.topic_id = a.topic_id
-         WHERE a.state IN ('sent', 'running') AND t.thread_id IS NOT NULL`,
+         WHERE t.thread_id IS NOT NULL AND (a.state IN ('sent', 'running', 'confirm')
+           OR (a.state = 'queued' AND a.kind = 'ship' AND a.next_at > ?))`,
+        now(),
       ).map((row) => row.thread_id),
     );
     for (const row of heads) {

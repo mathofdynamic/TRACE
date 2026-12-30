@@ -27,6 +27,8 @@ const fa = {
   declined: (name: string) => `${name} انتشار را رد کرد.`,
   already: 'قبلاً پاسخ داده شده.',
   waitsForConfirm: 'پیام شما در صف است. اول باید کار قبلی تأیید یا رد شود.',
+  waitsForOther: (title: string) =>
+    `پیام شما در صف است. این تاپیک با «${title}» یک گفت‌وگوی مشترک دارد و اول باید کار آنجا تأیید یا رد شود.`,
   fileTooBig: (name: string) =>
     `فایل «${name}» از ۲۰ مگابایت بزرگ‌تر است و تلگرام آن را به ربات نمی‌دهد. لطفاً لینکش را بفرستید.`,
   voice: 'نتوانستم این پیام صوتی را بفهمم. لطفاً درخواست را بنویسید.',
@@ -68,6 +70,8 @@ const en: typeof fa = {
   already: 'This was already answered.',
   waitsForConfirm:
     'Your message is queued. The previous task has to be confirmed or declined first.',
+  waitsForOther: (title) =>
+    `Your message is queued. This topic shares a conversation with “${title}”, and the task there has to be confirmed or declined first.`,
   fileTooBig: (name) =>
     `“${name}” is over 20 MB, and Telegram doesn’t give bots files that large. Please send a link instead.`,
   voice: 'I couldn’t understand this voice message. Please write the request.',

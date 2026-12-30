@@ -2281,4 +2281,6 @@
   settings.
 - For existing conversations the runner compares with a snapshot taken before the task, so edits that
   were already in the folder are not counted, and asks for a confirmation when it sees no changes at all.
-- Verification: 49 relay, 38 runner and 5 contract tests, 15 browser tests, lint and types.
+- Topics that share a conversation take turns, and a waiting confirmation holds all of them.
+- Accepted live with 16 topics: each existing conversation introduced its project in its own topic.
+- Verification: 50 relay, 38 runner and 5 contract tests, 15 browser tests, lint and types.

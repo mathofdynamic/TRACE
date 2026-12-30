@@ -700,6 +700,43 @@ describe('a group where every topic has its own project', () => {
     expect(tasks().map((t) => t.project)).toEqual(['shop', 'blog', 'crm']);
   });
 
+  it('holds every topic of a shared conversation until a confirmation is answered', async () => {
+    const { s, link, tasks, texts } = await many();
+    await link(11, 'shop', 'SHOP');
+    await link(12, 'crm', 'CRM');
+    const finish = async (status: 'done' | 'confirm') => {
+      const { id } = tasks().at(-1)!;
+      await s.hub.handleRunner({ type: 'started', taskId: id, threadId: 'shared' });
+      await s.hub.handleRunner({
+        type: 'result',
+        taskId: id,
+        outcome: { status, message: 'ok', links: [], reasons: [], shipped: false },
+      });
+      return id;
+    };
+    await s.say('intro', { topic: 12 });
+    await finish('done');
+    await s.say('risky work', { topic: 11 });
+    const risky = await finish('confirm');
+    s.world.toRunner.length = 0;
+    await s.say('other work', { topic: 12 });
+    expect(tasks()).toEqual([]);
+    expect(texts().at(-1)).toContain('SHOP');
+    await s.press(`ok:${risky}`);
+    expect(tasks().map((t) => [t.kind, t.project])).toEqual([['ship', 'shop']]);
+    await s.hub.handleRunner({ type: 'retry', taskId: tasks()[0]!.id, reason: 'limit' });
+    expect(tasks()).toHaveLength(1);
+    s.world.now += minute;
+    await s.hub.advance();
+    expect(tasks().map((t) => t.kind)).toEqual(['ship', 'ship']);
+    s.world.toRunner.shift();
+    await finish('done');
+    expect(tasks().map((t) => [t.kind, t.project])).toEqual([
+      ['ship', 'shop'],
+      ['request', 'crm'],
+    ]);
+  });
+
   it('does not move open work to another project', async () => {
     const { s, link } = await many();
     await link(11, 'shop');
