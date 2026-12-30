@@ -13,9 +13,28 @@ export const productionWorkerSecretSources = {
   GITHUB_WEBHOOK_SECRET: 'TRACE_GITHUB_WEBHOOK_SECRET',
   GITHUB_OAUTH_CLIENT_SECRET: 'TRACE_GITHUB_OAUTH_CLIENT_SECRET',
   TRACE_AUTH_SECRET: 'TRACE_AUTH_SECRET',
+  TRACE_RELAY_URL: 'TRACE_RELAY_URL',
+  TRACE_PANEL_TOKEN: 'TRACE_PANEL_TOKEN',
+  TRACE_PANEL_USERS: 'TRACE_PANEL_USERS',
 } as const;
 
 export const productionWorkerSecretNames = Object.keys(productionWorkerSecretSources);
+
+/** Added with the panel. Versions deployed before it have none of them, never only some. */
+export const productionPanelSecretNames = [
+  'TRACE_RELAY_URL',
+  'TRACE_PANEL_TOKEN',
+  'TRACE_PANEL_USERS',
+] as const;
+
+/** The exact secrets a version must have, judged by whether it belongs to the panel era. */
+export function expectedProductionSecretNames(present: Iterable<string | undefined>) {
+  const names = new Set(present);
+  const panel = productionPanelSecretNames as readonly string[];
+  return panel.some((name) => names.has(name))
+    ? productionWorkerSecretNames
+    : productionWorkerSecretNames.filter((name) => !panel.includes(name));
+}
 
 export const productionGitHubApp = {
   id: '5082884',

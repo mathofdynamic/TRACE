@@ -2247,6 +2247,7 @@
 - Access: the panel only opens for GitHub logins in `TRACE_PANEL_USERS`. The acting name always comes from the session. Attachments are shown only when their bytes are a raster image.
 - Live run with real T3 threads: two topics changed one file; both were warned once, both changes shipped, and the second agent merged with the first. Persian speech needed a language hint, otherwise the model answered in Latin letters; only tested with a synthetic voice.
 - Not possible: stopping a running task. T3 has no command for it.
-- For production, `TRACE_RELAY_URL`, `TRACE_PANEL_TOKEN` and `TRACE_PANEL_USERS` have to be added to the `trace-production` Worker as secrets. The deployment workflow is unchanged and does not manage them.
+- `TRACE_RELAY_URL`, `TRACE_PANEL_TOKEN` and `TRACE_PANEL_USERS` are part of the protected release: they come from the `production-canary` environment and are deployed with the other Worker secrets. The verifier accepts earlier versions that have none of the three, but never only some.
+- Registered the serving version `77140a78-c98c-4e04-be7e-df02624f198b` (source `cb20e953ed211a66a38db3bfcb82a6e8f1197ad2`) as rollback baseline from its release run 37461843091 and the independent protected inspection 37462368095.
 - Moved to Next.js 16.5.3, React 19.1.10, `@opennextjs/cloudflare` 1.21.2 and `wrangler` 4.160.1, because the 15.x release line is out of support. The adapter version matters: 1.20.2 builds with Next.js 16.5 but every page fails at run time. Webpack stays selected because the build relies on the `workerd` condition.
 - Accepted in a real Telegram group by the owner on 2026-12-30.

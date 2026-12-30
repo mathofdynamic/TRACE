@@ -331,6 +331,9 @@ jobs:
           TRACE_GITHUB_WEBHOOK_SECRET: ${{ secrets.TRACE_GITHUB_WEBHOOK_SECRET }}
           TRACE_GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.TRACE_GITHUB_OAUTH_CLIENT_SECRET }}
           TRACE_AUTH_SECRET: ${{ secrets.TRACE_AUTH_SECRET }}
+          TRACE_RELAY_URL: ${{ secrets.TRACE_RELAY_URL }}
+          TRACE_PANEL_TOKEN: ${{ secrets.TRACE_PANEL_TOKEN }}
+          TRACE_PANEL_USERS: ${{ secrets.TRACE_PANEL_USERS }}
 
       - name: Deploy production canary
         if: ${{ inputs.mode == 'deploy' }}
@@ -345,6 +348,9 @@ jobs:
           TRACE_GITHUB_WEBHOOK_SECRET: ${{ secrets.TRACE_GITHUB_WEBHOOK_SECRET }}
           TRACE_GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.TRACE_GITHUB_OAUTH_CLIENT_SECRET }}
           TRACE_AUTH_SECRET: ${{ secrets.TRACE_AUTH_SECRET }}
+          TRACE_RELAY_URL: ${{ secrets.TRACE_RELAY_URL }}
+          TRACE_PANEL_TOKEN: ${{ secrets.TRACE_PANEL_TOKEN }}
+          TRACE_PANEL_USERS: ${{ secrets.TRACE_PANEL_USERS }}
         run: |
           set -euo pipefail
           secret_dir="$(mktemp -d "$RUNNER_TEMP/trace-production-secrets.XXXXXX")"

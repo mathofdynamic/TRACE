@@ -18,6 +18,7 @@ import {
 } from './production-fixture-d1-state.js';
 import {
   productionGitHubRuntimeVariableSources,
+  expectedProductionSecretNames,
   productionWorkerSecretNames,
 } from './production-canary-runtime-config.js';
 
@@ -89,6 +90,9 @@ type KnownBaseline =
   | { versionId: string; mode: 'fixture' | 'owner'; sourceSha: string };
 
 function knownBaselineForVersion(versionId: string): KnownBaseline | undefined {
+  // Release canary 37461843091; independent protected inspection 37462368095.
+  if (versionId === '77140a78-c98c-4e04-be7e-df02624f198b')
+    return { versionId, mode: 'owner', sourceSha: 'cb20e953ed211a66a38db3bfcb82a6e8f1197ad2' };
   // Reconciliation canary 37431325494; independent post-incident inspection 37456065189.
   if (versionId === 'c13269d2-4850-47f8-9773-d36f68019c79')
     return { versionId, mode: 'owner', sourceSha: '4cdd4161e17f1862594356b357e9319fb4847199' };
@@ -386,13 +390,14 @@ function assertWorkerBindings(
   const secretNames = new Set(
     bindings.filter((binding) => binding.type === 'secret_text').map((binding) => binding.name),
   );
+  const expectedSecretNames = expectedProductionSecretNames(secretNames);
   if (
-    secretNames.size !== productionWorkerSecretNames.length ||
-    productionWorkerSecretNames.some((name) => !secretNames.has(name))
+    secretNames.size !== expectedSecretNames.length ||
+    expectedSecretNames.some((name) => !secretNames.has(name))
   ) {
     fail('Production Worker secret bindings do not match the exact approved set.');
   }
-  for (const name of productionWorkerSecretNames) {
+  for (const name of expectedSecretNames) {
     if (!secretNames.has(name))
       fail(`Required production Worker secret binding is absent: ${name}.`);
   }
@@ -900,7 +905,7 @@ export function assertExpectedProductionResourceBindings(version: WorkerVersion)
     'TRACE_FEATURE_GITHUB_COMMENTS',
     'TRACE_FEATURE_HYBRID_SYNC',
     ...Object.keys(productionGitHubRuntimeVariableSources),
-    ...productionWorkerSecretNames,
+    ...expectedProductionSecretNames(names),
   ];
   if (requiredNames.some((name) => !names.has(name)))
     fail('Required production binding is missing.');
