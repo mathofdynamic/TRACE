@@ -2,7 +2,7 @@
 
 Needs Node.js 20.9+, PostgreSQL and nginx. The relay stays on Cloudflare: it is the part Telegram talks to.
 
-1. **Build** on your own computer: `pnpm --filter @trace/web build`. Upload `apps/web/.next/standalone/`, then `apps/web/.next/static` and `apps/web/public` into the same places inside it.
+1. **Build** on your own computer: `pnpm --filter @trace/web build`. To show Persian in IRANSansX, first put its files in `apps/web/public/fonts/licensed/` (see the README there). Upload `apps/web/.next/standalone/`, then `apps/web/.next/static` and `apps/web/public` into the same places inside it.
 2. **Database:** one user and one database, then apply `packages/db/drizzle/*.sql` in order.
 3. **Settings** in a file only the app's user can read:
 

@@ -21,8 +21,8 @@
   --bad-soft: #fdecee;
   --shadow: 0 1px 2px rgb(20 30 60 / 4%);
   --pop: 0 18px 50px -14px rgb(20 30 60 / 30%), 0 0 0 1px var(--line);
-  --font: 'Inter', 'Vazirmatn', system-ui, sans-serif;
-  --mono: 'DM Mono', 'Vazirmatn', monospace;
+  --font: 'IRANSansX', 'Inter', 'Vazirmatn', system-ui, sans-serif;
+  --mono: 'IRANSansX', 'DM Mono', 'Vazirmatn', monospace;
   --ease: cubic-bezier(0.22, 0.7, 0.2, 1);
   --side: 248px;
   --top: 56px;

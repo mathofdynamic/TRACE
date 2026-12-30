@@ -56,3 +56,7 @@ tests/fixtures/trace-project/.trace/*
 # Local Worker secrets
 .dev.vars
 .dev.vars.*
+
+# Paid fonts that may not be redistributed
+apps/web/public/fonts/licensed/*
+!apps/web/public/fonts/licensed/README.md

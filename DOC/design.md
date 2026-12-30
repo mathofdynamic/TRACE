@@ -7,7 +7,7 @@ Built on the [cloudflare-design-landing](https://github.com/mathofdynamic/cloudf
 ## Constants
 
 - **Colour:** white or near-black ground, one blue (`#1a56f0`, `#2a66ff` in dark). Orange means "waiting for a person", green "shipped", red "didn't work". Nothing else is coloured.
-- **Type:** site headings Archivo, text Geist; panel Inter; Persian always Vazirmatn. All self-hosted. Persian gets more line height and no tight tracking.
+- **Type:** site headings Archivo, text Geist; panel Inter; Persian always IRANSansX D4 (four-dot cut), with Vazirmatn when its files are missing. All self-hosted; IRANSansX is a paid font and its files never go in this repository. Persian gets more line height and no tight tracking.
 - **Shape:** the site has pill buttons and square flush cells with corner nodes. The panel has 8px controls and 12px cards.
 - **Icons:** `ui/icon.tsx`, 1.6 stroke. Never emoji.
 - **Files:** `app/(site)/site.css`, `app/(panel)/panel.css`. The two never load together.
