@@ -17,6 +17,7 @@ Telegram topic → Relay (Cloudflare) ⇄ Runner (your server) → T3 → agent
 - **Nothing gets lost.** If the server or the agent is away, work waits and is tried again for up to a week.
 - **Two tasks, one file?** Both topics are told.
 - **Reports from real work.** Who asked for what, what changed, who confirmed it and what is still open: every evening in the group, and by day, week or month in the panel.
+- **A memory for the people who steer.** TRACE reads the work conversations and keeps what was done and why, what was decided, what is unfinished and what is at risk, each with the words it rests on. Projects have goals that only a person can tick off. Agents read the memory before they start.
 - **Persian and English**, right to left and left to right, everywhere.
 
 ## Parts

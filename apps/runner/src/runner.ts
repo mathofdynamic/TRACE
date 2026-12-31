@@ -1,7 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
-import { maxPictures, type BridgeTask, type Outcome, type RunnerMessage } from '@trace/bridge';
+import {
+  maxPictures,
+  maxVideos,
+  type BridgeTask,
+  type Outcome,
+  type RunnerMessage,
+} from '@trace/bridge';
 import {
   AgentUnavailable,
   ThreadGone,
@@ -10,7 +16,7 @@ import {
   type Started,
 } from './agent.js';
 import type { ProjectConfig, RunnerConfig } from './config.js';
-import { isMoving, type stills } from './media.js';
+import { isMoving, type Clip, type stills } from './media.js';
 import type { Journal, JournalEntry } from './journal.js';
 import {
   declinePrompt,
@@ -50,9 +56,15 @@ export type RunnerDeps = {
   picture?: (path: string) => Promise<Uint8Array | null>;
   /** Gives a picture to the relay. It throws when that may work later. */
   upload?: (taskId: number, place: number, data: Uint8Array) => Promise<void>;
+  /** A video made ready for Telegram in the given folder; null when it cannot be sent. */
+  clip?: (path: string, target: string) => Promise<Clip | null>;
+  /** Sends a video to the topic of a task. False when it is refused for good. */
+  uploadClip?: (taskId: number, place: number, clip: Clip, caption: string) => Promise<boolean>;
   /** What General may not read, it may not show either. Null when it may. */
   hidden?: (path: string) => string | null;
   work?: typeof readWork;
+  /** The page of what is known about a project; null when nothing is known yet. */
+  memory?: (project: string) => string | null;
   look?: (folder: string) => Promise<Snapshot | undefined>;
   pause?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
@@ -72,6 +84,10 @@ const words = {
       'گفت‌وگویی که این تاپیک به آن وصل است دیگر در T3 نیست، پس این کار متوقف شد. صاحب پروژه باید تاپیک را دوباره وصل کند.',
     askedOwner: 'ایجنت داخل T3 سؤالی پرسیده. صاحب پروژه باید همان‌جا جواب بدهد.',
     askedInApp: 'ایجنت داخل برنامه سؤالی پرسیده و منتظر جواب است. جواب را همین‌جا بنویسید.',
+    noVideo: (count: number) =>
+      count > 1
+        ? 'ویدیوها به تلگرام نرسیدند. فایل‌ها روی سرور هستند؛ بگویید تا دوباره بفرستم.'
+        : 'ویدیو به تلگرام نرسید. فایلش روی سرور هست؛ بگویید تا دوباره بفرستم.',
     unreadable: 'نتوانستم تغییرات را بررسی کنم',
     agentSays: 'ایجنت این کار را پرریسک دانسته',
     stopAsked: 'کسی خواسته بود این کار متوقف شود',
@@ -85,6 +101,8 @@ const words = {
       'The conversation this topic is connected to is no longer in T3, so this task stopped. The owner has to connect the topic again.',
     askedOwner: 'The agent asked something inside T3. The owner has to answer it there.',
     askedInApp: 'The agent asked something inside the app and is waiting. Please answer here.',
+    noVideo: (count: number) =>
+      `${count > 1 ? 'The videos' : 'The video'} did not reach Telegram. ${count > 1 ? 'The files are' : 'The file is'} on the server; ask me to send ${count > 1 ? 'them' : 'it'} again.`,
     unreadable: 'The changes could not be checked',
     agentSays: 'The agent rated this as risky',
     stopAsked: 'Somebody asked to stop this task',
@@ -95,6 +113,9 @@ const words = {
 
 const seen = (report: AgentResult): Picture[] =>
   (report.images ?? []).map(({ path, caption }) => ({ path, caption: caption ?? undefined }));
+
+const films = (report: AgentResult): Picture[] =>
+  (report.videos ?? []).map(({ path, caption }) => ({ path, caption: caption ?? undefined }));
 
 /** The changes of several repositories as one, with the folder in front of every path. */
 function joined(all: Array<[string, Work]>): Work {
@@ -129,7 +150,7 @@ const plain = (status: Outcome['status'], message: string): Outcome => ({
 });
 
 /** What the team gets, and the pictures that still have to be passed on. */
-type Answer = Outcome & { pictures?: Picture[] };
+type Answer = Outcome & { pictures?: Picture[]; videos?: Picture[] };
 
 export class Runner {
   private readonly open = new Set<number>();
@@ -176,7 +197,10 @@ export class Runner {
     try {
       if (this.stopping.has(task.id)) return; // Already answered while it waited in line.
       this.begun.add(task.id);
-      const { pictures, ...outcome } = await this.work(task);
+      const { pictures, videos, ...outcome } = await this.work(task);
+      const missing = await this.show(task, project, videos ?? []);
+      if (missing)
+        outcome.message = `${outcome.message}\n\n${words[task.lang].noVideo(missing)}`.trim();
       const images = await this.share(task, project, pictures ?? []);
       const clean = this.clean({ ...outcome, ...(images.length ? { images } : {}) });
       await this.deps.journal.set(task.id, { ...this.deps.journal.get(task.id), outcome: clean });
@@ -266,6 +290,35 @@ export class Runner {
     return shown;
   }
 
+  /** Sends the videos before the answer. Returns how many did not get through. */
+  private async show(task: BridgeTask, project: ProjectConfig | undefined, videos: Picture[]) {
+    const { clip, uploadClip, log, pause = wait } = this.deps;
+    if (!clip || !uploadClip || project?.desk) return 0;
+    let missing = 0;
+    const folder = join(this.deps.filesRoot, String(task.id));
+    for (const [place, { path, caption }] of videos.slice(0, maxVideos).entries())
+      try {
+        if (!isAbsolute(path)) throw new Error('not an absolute path');
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+        const ready = await clip(path, join(folder, `clip-${place}.mp4`));
+        if (!ready) throw new Error('it cannot be made small enough');
+        const text = scrub(caption ?? '', [this.deps.config.token]).slice(0, 200);
+        for (let turn = 1; ; turn += 1)
+          try {
+            if (!(await uploadClip(task.id, place, ready, text))) missing += 1;
+            break;
+          } catch (error) {
+            if (turn === 5) throw error;
+            await pause(turn * 5_000);
+          }
+      } catch (error) {
+        missing += 1;
+        const reason = error instanceof Error ? error.message.split('\n')[0]! : '';
+        log?.(`task ${task.id}: a video was not sent: ${scrub(reason).slice(0, 200)}`);
+      }
+    return missing;
+  }
+
   private async enter(lane: string | undefined) {
     if (!lane) return () => undefined;
     let leave = () => undefined as void;
@@ -353,6 +406,7 @@ export class Runner {
     }
     const links = new Set(answer.report.links);
     const pictures = seen(answer.report);
+    const videos = films(answer.report);
     const about = {
       title: answer.report.title?.slice(0, 80) || undefined,
       karchin: answer.report.karchin || undefined,
@@ -370,6 +424,7 @@ export class Runner {
           ...plain('confirm', answer.report.message),
           links: [...links],
           pictures,
+          videos,
           reasons,
           facts,
           ...about,
@@ -380,6 +435,7 @@ export class Runner {
       shipped = true;
       for (const link of answer.report.links) links.add(link);
       pictures.push(...seen(answer.report));
+      videos.push(...films(answer.report));
     }
     const { status, message } = answer.report;
     shipped &&= status === 'done';
@@ -393,6 +449,7 @@ export class Runner {
       ...plain(status === 'ship_ready' ? 'question' : status, message),
       links: [...links].slice(0, 10),
       pictures,
+      videos,
       shipped,
       facts,
       ...about,
@@ -427,6 +484,8 @@ export class Runner {
           first: !entry.threadId,
           interrupted: Boolean(entry.interrupted),
           linked: project.threadId ? { scope: project.scope } : undefined,
+          memory: project.private ? undefined : (this.deps.memory?.(task.project) ?? undefined),
+          closed: project.private,
         });
     if (project.threadId && !entry.since && !entry.sinceEach) {
       const look = this.deps.look ?? snapshot;
@@ -637,8 +696,11 @@ export class Runner {
   private places() {
     return Object.fromEntries(
       Object.entries(this.deps.config.projects)
-        .filter(([, project]) => !project.desk)
-        .map(([name, { path, folders, scope }]) => [name, { path, folders, scope }]),
+        .filter(([, project]) => !project.desk && !project.private)
+        .map(([name, { path, folders, scope }]) => [
+          name,
+          { path, folders, scope, memory: this.deps.memory?.(name) ?? undefined },
+        ]),
     );
   }
 

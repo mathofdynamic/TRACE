@@ -60,6 +60,14 @@ export function Zones() {
           ),
         },
         {
+          icon: 'home',
+          name: t('حافظهٔ پروژه', 'Project memory'),
+          say: t(
+            'اگر روشن باشد، هوش مصنوعی گفت‌وگوهای کاری را روی سرور شما می‌خواند. خلاصه، تصمیم‌ها و نقل‌قول‌های کوتاه برای پنل در کلودفلر نگه داشته می‌شود، نه خود گفت‌وگو.',
+            'If it is on, an AI reads the work conversations on your server. Summaries, decisions and short quotes are kept on Cloudflare for the panel, not the conversation itself.',
+          ),
+        },
+        {
           icon: 'mic',
           name: t('پیام صوتی', 'Voice messages'),
           say: t(

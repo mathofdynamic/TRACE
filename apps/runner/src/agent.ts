@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ProjectConfig } from './config.js';
+import type { Talk } from './capture.js';
 import { stopRun } from './stop.js';
 
 export type RunState =
@@ -28,6 +29,8 @@ export type AgentDriver = {
   stop(threadId: string, runId: string): Promise<boolean>;
   /** The conversation waits for its owner; a message now would count as the answer. */
   asking(threadId: string): Promise<boolean>;
+  /** The latest messages of a conversation, for the project's memory. */
+  talk(threadId: string, messages: number): Promise<Talk>;
 };
 
 /** The agent app could not be reached or refused for a reason that may pass. */
@@ -64,7 +67,7 @@ export const runT3: Exec = (args, input) =>
     child.stdin.end(input ?? '');
   });
 
-type T3Message = { role: string; runId: string | null; text: string };
+type T3Message = { role: string; runId: string | null; createdBy?: string; text: string };
 type T3Show = {
   thread: {
     status: string;
@@ -72,6 +75,7 @@ type T3Show = {
     latestRunId: string | null;
     activeRunId: string | null;
     pendingRequestCount?: number;
+    updatedAt?: string;
     worktreePath: string | null;
     projectId: string;
   };
@@ -151,6 +155,17 @@ export function createT3Driver(exec: Exec = runT3): AgentDriver {
     stop: (threadId, runId) => stopRun(exec, threadId, runId),
     async asking(threadId) {
       return Boolean((await show(threadId, 1)).thread.pendingRequestCount);
+    },
+    async talk(threadId, count) {
+      const { thread, messages } = await show(threadId, count);
+      return {
+        busy:
+          Boolean(thread.activeRunId) ||
+          ['queued', 'running', 'starting', 'waiting'].includes(thread.status),
+        updatedAt: Date.parse(thread.updatedAt ?? '') || Date.now(),
+        latestRunId: thread.latestRunId,
+        messages,
+      };
     },
   };
 }

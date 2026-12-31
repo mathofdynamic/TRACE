@@ -21,6 +21,7 @@ export default async function DocsPage() {
     ['confirm', t('نتیجه، تأیید و انتشار', 'Result, confirmation and release')],
     ['commands', t('دستورها', 'Commands')],
     ['reports', t('گزارش‌ها', 'Reports')],
+    ['memory', t('حافظه و هدف پروژه', 'Memory and goal of a project')],
     ['projects', t('اضافه کردن پروژه', 'Add a project')],
     ['trouble', t('اگر کار نکرد', 'If something is wrong')],
   ] as const;
@@ -184,6 +185,21 @@ export default async function DocsPage() {
                 {t(
                   'هر شب ساعت ۲۱ به وقت تهران، اگر کاری انجام شده باشد، خلاصهٔ روز در بخش عمومی گروه می‌آید. ساعتش را در پنل عوض کنید یا خاموشش کنید. گزارش کامل روز، هفته و ماه در پنل است.',
                   'Every evening at 21:00 Tehran time, if there was any work, a summary appears in the group’s General topic. Change the time or turn it off in the panel. Full daily, weekly and monthly reports are in the panel.',
+                )}
+              </p>
+            </section>
+            <section id="memory">
+              <h2 className="h3">{t('حافظه و هدف پروژه', 'Memory and goal of a project')}</h2>
+              <p>
+                {t(
+                  'تریس بعد از هر کار، گفت‌وگوی پروژه را می‌خواند و می‌نویسد چه شد، چرا، چه تصمیمی گرفته شد و چه چیزی مانده است. هر مورد نقل‌قولی دارد که از خود گفت‌وگو آمده. ایجنت‌ها این حافظه را پیش از کار می‌خوانند.',
+                  'After each piece of work Trace reads the project’s conversation and notes what was done, why, what was decided and what is left. Each entry has a quote from the conversation itself. Agents read this memory before they start.',
+                )}
+              </p>
+              <p>
+                {t(
+                  'در صفحهٔ هر پروژه هدف و نتیجه‌هایش را تعیین کنید. تریس می‌گوید کدام نتیجه احتمالاً رسیده، ولی فقط چیزی حساب می‌شود که یک نفر تأیید کند. جمعه‌شب‌ها خلاصهٔ همهٔ پروژه‌ها در بخش عمومی گروه می‌آید.',
+                  'Set a goal and its results on each project’s page. Trace points out results that look reached, but only what a person confirms is counted. On Friday evenings a summary of all projects appears in the group’s General topic.',
                 )}
               </p>
             </section>

@@ -1,52 +1,86 @@
 'use client';
 
+import { AnimatePresence, motion } from 'motion/react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   addDays,
+  brief,
   buildReport,
   dayOf,
-  reportLabels,
   startOfDay,
   type PanelState,
-  type Report,
   type ReportItem,
 } from '@trace/bridge';
 import { Icon } from '../../../../ui/icon';
 import { useLang } from '../../../../ui/preferences';
-import { getJson, usePanel } from '../_ui/data';
+import { getJson, historyDays, usePanel } from '../_ui/data';
 import { topicPath, useFormat } from '../_ui/format';
-import { Bones, ChartLegend, DayChart, Empty, order, Pick, StateBadge } from '../_ui/parts';
+import { Bones, Count, Empty, Face, Logo, order, Pick, quick, Seg, StateTag } from '../_ui/parts';
+import { projectPath } from '../_ui/projects';
+import { Rhythm, type Beat } from '../_ui/rhythm';
 
 const lengths = { day: 1, week: 7, month: 30 } as const;
 type Period = keyof typeof lengths;
+type Piece = {
+  key: string;
+  project: string;
+  name: string;
+  at: number;
+  title: string;
+  result: string;
+  live: boolean;
+  open: boolean;
+  href: string;
+};
 
 export default function ReportsPage() {
   return (
-    <Suspense fallback={<Bones />}>
+    <Suspense fallback={<Shape />}>
       <Reports />
     </Suspense>
+  );
+}
+
+/** The page before its numbers are here. */
+function Shape() {
+  return (
+    <div className="shape">
+      <Bones heights={[44, 38]} />
+      <div>
+        <Bones heights={[76]} />
+        <Bones heights={[76]} />
+        <Bones heights={[76]} />
+        <Bones heights={[76]} />
+      </div>
+      <Bones heights={[360]} />
+      <div className="half">
+        <Bones heights={[420]} />
+        <Bones heights={[420]} />
+      </div>
+    </div>
   );
 }
 
 function Reports() {
   const { t, lang } = useLang();
   const query = useSearchParams();
-  const { state: live, problem, say } = usePanel();
+  const { state: live, history, problem, say } = usePanel();
   const [full, setFull] = useState<PanelState | null>(null);
   const asked = query.get('day');
-  const [period, setPeriod] = useState<Period>('day');
-  const [end, setEnd] = useState(asked && /^\d{4}-\d\d-\d\d$/.test(asked) ? asked : '');
+  const valid = asked && /^\d{4}-\d\d-\d\d$/.test(asked) ? asked : '';
+  const [period, setPeriod] = useState<Period>(valid ? 'day' : 'week');
+  const [end, setEnd] = useState(valid);
   const [project, setProject] = useState('');
   const format = useFormat(live?.timeZone);
   useEffect(() => {
-    getJson<PanelState>('/api/panel/state?days=92')
+    getJson<PanelState>(`/api/panel/state?days=${historyDays}`)
       .then(setFull)
       .catch(() => undefined);
   }, []);
   const view = useMemo(() => {
-    if (!live) return null;
+    if (!live || !history) return null;
     const { timeZone, now } = live;
     // Newest facts from the live state, older days from the longer one.
     const topics = new Map(
@@ -54,121 +88,159 @@ function Reports() {
     );
     for (const topic of live.topics) {
       const key = `${topic.chatId}:${topic.topicId}`;
-      const old = topics.get(key);
       const known = new Set(topic.tasks.map((task) => task.id));
-      topics.set(key, {
-        ...topic,
-        tasks: [...(old?.tasks.filter((task) => !known.has(task.id)) ?? []), ...topic.tasks],
-      });
+      const old = topics.get(key)?.tasks.filter((task) => !known.has(task.id)) ?? [];
+      topics.set(key, { ...topic, tasks: [...old, ...topic.tasks] });
     }
-    const all = [...topics.values()];
+    const names = new Map(live.projects.map((item) => [item.project, item.title]));
+    const pieces = history.work
+      .filter((work) => work.status !== 'answered')
+      .map(
+        (work): Piece => ({
+          key: `${work.project}-${work.id}`,
+          project: work.project,
+          name: names.get(work.project) ?? work.project,
+          ...{ at: work.at, title: work.title, result: work.result },
+          live: work.live && work.status === 'done',
+          open: work.status !== 'done',
+          href: projectPath(work.project),
+        }),
+      );
+    // Projects nobody reads the conversations of are known only by their tasks.
+    for (const topic of topics.values()) {
+      if (names.has(topic.project)) continue;
+      for (const task of topic.tasks)
+        if (task.finishedAt && task.message && task.state === 'done' && task.kind !== 'decline')
+          pieces.push({
+            key: `t${task.id}`,
+            project: topic.project,
+            name: topic.title,
+            at: task.finishedAt,
+            title: topic.title,
+            result: brief(task.message, 300),
+            live: task.shipped,
+            open: task.outcome !== 'done',
+            href: topicPath(topic),
+          });
+    }
     const today = dayOf(now, timeZone);
     const last = end && end <= today ? end : today;
     const first = addDays(last, 1 - lengths[period]);
-    const make = (from: string, to: string) =>
-      buildReport(all, startOfDay(from, timeZone), startOfDay(addDays(to, 1), timeZone), {
-        project: project || undefined,
-      });
+    const [from, to] = [startOfDay(first, timeZone), startOfDay(addDays(last, 1), timeZone)];
+    const inside = (at: number | null) => at !== null && at >= from && at < to;
+    const mine = (name: string) => !project || name === project;
+    const work = pieces.filter((piece) => inside(piece.at));
+    const known = pieces.length
+      ? dayOf(Math.min(...pieces.map((piece) => piece.at)), timeZone)
+      : first;
+    const notes = history.notes.filter((note) => mine(note.project));
     return {
       today,
       first,
       last,
-      report: make(first, last),
-      projects: [...new Set(all.map((topic) => topic.project))].filter(Boolean).sort(),
-      bars:
-        period === 'day'
-          ? []
-          : Array.from({ length: lengths[period] }, (_, i) => {
-              const day = addDays(first, i);
-              const { shipped, done } = make(day, day).totals;
-              return { key: day, label: format.short(startOfDay(day, timeZone)), shipped, done };
-            }),
+      work: work.filter((piece) => mine(piece.project)).sort((a, b) => b.at - a.at),
+      beats: Array.from({ length: lengths[period] }, (_, i) => addDays(first, i))
+        // Nothing is known from before the first record, so there is nothing to draw either.
+        .filter((day) => period !== 'month' || day >= known)
+        .map(
+          (day): Beat => ({
+            day,
+            at: startOfDay(day, timeZone),
+            blocks: work
+              .filter((piece) => !piece.open && dayOf(piece.at, timeZone) === day)
+              .sort((a, b) => a.project.localeCompare(b.project)),
+          }),
+        ),
+      decided: notes.filter((note) => note.kind === 'decision' && inside(note.at)),
+      solved: notes.filter((note) => note.kind !== 'decision' && inside(note.closedAt)),
+      asked: buildReport([...topics.values()], from, to, { project: project || undefined }).items,
+      names: new Map(
+        [...pieces].sort((a, b) => a.name.localeCompare(b.name)).map((p) => [p.project, p.name]),
+      ),
     };
-  }, [live, full, period, end, project, format]);
+  }, [live, history, full, period, end, project]);
 
-  if (!live || !view) return problem ? null : <Bones />;
-  const { report, first, last, today } = view;
+  if (!live || !view) return problem ? null : <Shape />;
+  const { first, last, today, work, decided, solved } = view;
   const at = (day: string) => startOfDay(day, live.timeZone);
   const title =
     period === 'day'
       ? format.day(at(last))
       : `${format.short(at(first))} ${t('تا', '–')} ${format.short(at(last))}`;
-  const tooOld = !full && first < addDays(today, -13);
-  const open = report.items.filter((item) => !['shipped', 'done'].includes(item.status));
-  const finished = report.items.filter((item) => ['shipped', 'done'].includes(item.status));
+  const groups = new Map<string, Piece[]>();
+  for (const piece of work)
+    groups.set(piece.project, [...(groups.get(piece.project) ?? []), piece]);
+  const byProject = [...groups].sort((a, b) => b[1].length - a[1].length);
+  const finished = work.filter((piece) => !piece.open);
+  const reached = finished.filter((piece) => piece.live);
+  const empty = !work.length && !view.asked.length && !decided.length;
   const copy = async () => {
+    const text = [
+      `# ${title}`,
+      ...byProject.map(([name, items]) =>
+        [
+          `## ${view.names.get(name) ?? name}`,
+          ...items.map((piece) => `- ${piece.title}: ${piece.result}`),
+          ...decided
+            .filter((note) => note.project === name)
+            .map((note) => `- ${t('تصمیم', 'Decision')}: ${note.text}`),
+        ].join('\n'),
+      ),
+    ].join('\n\n');
     try {
-      await navigator.clipboard.writeText(asText(report, title, lang));
+      await navigator.clipboard.writeText(text);
       say(t('گزارش کپی شد', 'Report copied'));
     } catch {
       say(t('کپی نشد. از دکمهٔ چاپ استفاده کنید.', 'Couldn’t copy. Use the print button instead.'));
     }
   };
   const move = (steps: number) => setEnd(addDays(last, steps * lengths[period]));
+  const sums = [
+    [finished.length, t('کار تمام شد', 'pieces of work finished')],
+    [reached.length, t('تا به دست مردم رسید', 'reached real people')],
+    [decided.length, t('تصمیم گرفته شد', 'decisions made')],
+    [solved.length, t('گره باز شد', 'open points settled')],
+  ] as const;
   return (
     <>
       <div className="head rise">
         <div>
           <h1>{title}</h1>
           <p>
-            {report.items.length
-              ? t(
-                  `${format.n(report.items.length)} کار از ${format.n(report.totals.people)} نفر`,
-                  `${report.items.length} ${report.items.length === 1 ? 'task' : 'tasks'} from ${report.totals.people} ${report.totals.people === 1 ? 'person' : 'people'}`,
-                )
-              : t(
-                  'گزارش از روی درخواست‌ها و نتیجهٔ واقعی ساخته می‌شود',
-                  'Built from real requests and results',
-                )}
+            {t(
+              'چیزی که واقعاً انجام شده، از روی خود گفت‌وگوهای کاری.',
+              'What really happened, from the work conversations themselves.',
+            )}
           </p>
         </div>
-        <div className="actions">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void copy()}
-            disabled={!report.items.length}
-          >
+        <div className="actions no-print">
+          <button type="button" className="btn" onClick={() => void copy()} disabled={empty}>
             <Icon name="copy" size={16} />
             {t('کپی', 'Copy')}
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => print()}
-            disabled={!report.items.length}
-          >
+          <button type="button" className="btn" onClick={() => print()} disabled={empty}>
             <Icon name="print" size={16} />
             {t('چاپ یا PDF', 'Print or PDF')}
           </button>
         </div>
       </div>
-      <div className="bar rise" style={order(1)}>
-        <div className="seg" role="group" aria-label={t('بازه', 'Period')}>
-          {(
-            [
-              ['day', t('روز', 'Day')],
-              ['week', t('هفت روز', '7 days')],
-              ['month', t('سی روز', '30 days')],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={period === key ? 'on' : ''}
-              aria-pressed={period === key}
-              onClick={() => setPeriod(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <div className="bar rise no-print" style={order(1)}>
+        <Seg
+          label={t('بازه', 'Period')}
+          value={period}
+          onChange={setPeriod}
+          options={[
+            ['day', t('روز', 'Day')],
+            ['week', t('هفت روز', '7 days')],
+            ['month', t('سی روز', '30 days')],
+          ]}
+        />
         <div className="actions">
           <button
             type="button"
             className="btn icon"
             aria-label={t('قبلی', 'Earlier')}
-            disabled={first <= addDays(today, -91)}
+            disabled={first <= addDays(today, 1 - historyDays)}
             onClick={() => move(-1)}
           >
             <Icon
@@ -192,165 +264,193 @@ function Reports() {
             </button>
           )}
         </div>
-        {view.projects.length > 1 && (
-          <Pick
-            end
-            label={t('پروژه', 'Project')}
-            value={project}
-            onChange={setProject}
-            options={[
-              ['', t('همهٔ پروژه‌ها', 'All projects')],
-              ...view.projects.map((name) => [name, name] as const),
-            ]}
-          />
+        {view.names.size > 1 && (
+          <div style={{ marginInlineStart: 'auto' }}>
+            <Pick
+              end
+              label={t('پروژه', 'Project')}
+              value={project}
+              onChange={setProject}
+              lead={(name) =>
+                name ? (
+                  <Logo project={name} title={view.names.get(name)} size={22} />
+                ) : (
+                  <Icon name="folder" size={18} />
+                )
+              }
+              options={[['', t('همهٔ پروژه‌ها', 'All projects')], ...view.names]}
+            />
+          </div>
         )}
       </div>
 
-      {tooOld ? (
-        <Bones />
-      ) : !report.items.length ? (
-        <section className="card">
-          <Empty icon="report" title={t('در این بازه کاری نبود', 'No work in this period')} />
-        </section>
-      ) : (
-        <div key={`${period}-${last}-${project}`}>
-          <section className="card metrics rise" style={order(2)}>
-            <div>
-              <span>{t('منتشر شد', 'Shipped')}</span>
-              <b className="num">{format.n(report.totals.shipped)}</b>
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.div
+          key={`${period}-${last}`}
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, transition: { duration: 0.12 } }}
+          transition={quick}
+        >
+          {empty ? (
+            <div className="card">
+              <Empty title={t('در این بازه کاری نبود', 'No work in this period')}>
+                <button type="button" className="btn" onClick={() => setPeriod('month')}>
+                  {t('سی روز را ببینید', 'Look at 30 days')}
+                </button>
+              </Empty>
             </div>
-            <div>
-              <span>{t('باز مانده', 'Still open')}</span>
-              <b className="num">{format.n(report.totals.open + report.totals.failed)}</b>
-            </div>
-            <div>
-              <span>{t('خط تغییرکرده', 'Lines changed')}</span>
-              <b className="num">
-                {format.n(report.totals.additions + report.totals.deletions)}{' '}
-                <small>
-                  {t(`در ${format.n(report.totals.files)} فایل`, `in ${report.totals.files} files`)}
-                </small>
-              </b>
-            </div>
-            <div>
-              <span>{t('زمان کار ایجنت‌ها', 'Agent working time')}</span>
-              <b className="num">{format.span(report.totals.workMs)}</b>
-            </div>
-          </section>
-          {view.bars.length > 0 && (
-            <section className="card rise" style={{ ...order(3), marginTop: 16 }}>
-              <div className="card-head">
-                {t('کارهای تمام‌شده در هر روز', 'Finished work per day')}
-                <ChartLegend />
-              </div>
-              <DayChart
-                bars={view.bars}
-                onPick={(day) => {
-                  setPeriod('day');
-                  setEnd(day);
-                }}
-              />
-            </section>
+          ) : (
+            <>
+              <dl className="sums">
+                {sums.map(([value, name]) => (
+                  <div key={name}>
+                    <dt>{name}</dt>
+                    <dd className="num">
+                      <Count value={value} />
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {period !== 'day' && (
+                <>
+                  <Rhythm
+                    beats={view.beats}
+                    project={project}
+                    onDay={(day) => {
+                      setPeriod('day');
+                      setEnd(day);
+                    }}
+                  />
+                  <p className="muted small caption">
+                    {t(
+                      'هر خانه یک کار تمام‌شده است. پررنگ‌ها به دست مردم رسیده‌اند، کم‌رنگ‌ها هنوز داخلی‌اند. روی هر روز بزنید تا همان روز را ببینید.',
+                      'One block is one finished piece of work. Full ones reached real people, faded ones are still internal. Press a day to open it.',
+                    )}
+                  </p>
+                </>
+              )}
+              {byProject.length > 0 && (
+                <div className="paper">
+                  {byProject.map(([name, items]) => (
+                    <Chapter
+                      key={name}
+                      project={name}
+                      name={view.names.get(name) ?? name}
+                      pieces={items}
+                      decisions={decided.filter((note) => note.project === name)}
+                    />
+                  ))}
+                </div>
+              )}
+              <Requests items={view.asked} />
+            </>
           )}
-          <Part title={t('هنوز باز است', 'Still open')} items={open} />
-          <Part title={t('انجام شد', 'Finished')} items={finished} />
-        </div>
-      )}
+        </motion.div>
+      </AnimatePresence>
     </>
   );
 }
 
-function Part({ title, items }: { title: string; items: ReportItem[] }) {
+function Chapter({
+  project,
+  name,
+  pieces,
+  decisions,
+}: {
+  project: string;
+  name: string;
+  pieces: Piece[];
+  decisions: Array<{ id: string; text: string }>;
+}) {
   const { t } = useLang();
   const { state } = usePanel();
   const format = useFormat(state?.timeZone);
-  if (!items.length) return null;
+  const [all, setAll] = useState(false);
+  const shown = all ? pieces : pieces.slice(0, 5);
+  const finished = pieces.filter((piece) => !piece.open).length;
   return (
-    <>
-      <h2 className="section-title">{title}</h2>
-      <section className="card rise" style={order(4)}>
-        {items.map((item) => (
-          <article className="rep" key={`${item.chatId}:${item.topicId}`}>
-            <div className="rep-head">
-              <h3>
-                <Link href={topicPath(item)} dir="auto">
-                  {item.title}
-                </Link>
-              </h3>
-              <StateBadge status={item.status} />
-              <span className="dim">{item.project}</span>
-            </div>
-            <div className="rep-body">
-              <div>
-                <h4>{t('چه خواسته شد', 'What was asked')}</h4>
-                <ul>
-                  {item.requests.map((request) => (
-                    <li key={request.id} dir="auto">
-                      <b>{request.author}:</b> {request.text || t('(فایل)', '(files)')}
-                    </li>
-                  ))}
-                  {!item.requests.length && (
-                    <li className="dim">
-                      {t('ادامهٔ کار روزهای قبل', 'Continued from an earlier day')}
-                    </li>
-                  )}
-                </ul>
-              </div>
-              <div>
-                <h4>{t('چه شد', 'What happened')}</h4>
-                <p dir="auto">{item.result ?? t('هنوز نتیجه‌ای نیست.', 'No result yet.')}</p>
-              </div>
-            </div>
-            <div className="rep-meta">
-              {item.facts && (
-                <span className="num">
-                  {t(
-                    `${format.n(item.facts.files)} فایل در ${item.facts.areas.slice(0, 3).join('، ')}`,
-                    `${item.facts.files} ${item.facts.files === 1 ? 'file' : 'files'} in ${item.facts.areas.slice(0, 3).join(', ')}`,
-                  )}
-                </span>
-              )}
-              {item.workMs > 0 && (
-                <span>
-                  {t(
-                    `${format.span(item.workMs)} کار ایجنت`,
-                    `${format.span(item.workMs)} of agent work`,
-                  )}
-                </span>
-              )}
-              {item.confirmedBy && (
-                <span>{t(`تأیید از ${item.confirmedBy}`, `Confirmed by ${item.confirmedBy}`)}</span>
-              )}
-              <span>
-                {item.karchin
-                  ? t('در کارچین ثبت شده', 'Logged in KarChin')
-                  : t('در کارچین ثبت نشده', 'Not in KarChin')}
-              </span>
-              {item.links.slice(0, 3).map((link) => (
-                <a key={link} href={link} target="_blank" rel="noreferrer" className="ltr">
-                  {link.replace(/^https?:\/\//, '').slice(0, 48)}
-                </a>
-              ))}
-            </div>
-          </article>
+    <motion.article layout="position" className="card chapter" transition={quick}>
+      <header>
+        <Logo project={project} title={name} size={38} />
+        <h2 className="one line-up" dir="auto">
+          <Link href={pieces[0]!.href}>{name}</Link>
+        </h2>
+        <span className="muted small num">
+          {finished > 0 && t(`${format.n(finished)} کار`, `${finished} done`)}
+        </span>
+      </header>
+      <ul>
+        {shown.map((piece) => (
+          <li key={piece.key} className={piece.live ? 'live' : piece.open ? 'open' : ''}>
+            <b dir="auto" className="line-up">
+              {piece.title}
+            </b>
+            {piece.open && <span className="tag risk">{t('ناتمام', 'Not finished')}</span>}
+            <p dir="auto" className="line-up muted">
+              {brief(piece.result, 190)}
+            </p>
+          </li>
         ))}
-      </section>
-    </>
+      </ul>
+      {pieces.length > 5 && !all && (
+        <button type="button" className="more no-print" onClick={() => setAll(true)}>
+          {t(`${format.n(pieces.length - 5)} کار دیگر`, `${pieces.length - 5} more`)}
+          <Icon name="down" size={15} />
+        </button>
+      )}
+      {decisions.length > 0 && (
+        <footer>
+          <small>{t('تصمیم‌ها', 'Decisions')}</small>
+          {decisions.slice(0, 4).map((note) => (
+            <p key={note.id} dir="auto" className="line-up">
+              {note.text}
+            </p>
+          ))}
+        </footer>
+      )}
+    </motion.article>
   );
 }
 
-/** Plain Markdown, so it can be pasted into a message or a document. */
-function asText(report: Report, title: string, lang: 'fa' | 'en') {
-  const names = reportLabels[lang];
-  const parts = report.items.map((item) =>
-    [
-      `## ${item.title} (${names[item.status]})`,
-      ...item.requests.map((request) => `- ${request.author}: ${request.text}`),
-      item.result ? `\n${item.result}` : '',
-      item.links.length ? `\n${item.links.join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n'),
+/** What people asked for in Telegram, and who said yes. */
+function Requests({ items }: { items: ReportItem[] }) {
+  const { t } = useLang();
+  if (!items.length) return null;
+  return (
+    <section className="block">
+      <div className="block-head">
+        <h2>{t('از تلگرام خواسته شد', 'Asked in Telegram')}</h2>
+      </div>
+      <div className="card requests">
+        {items.map((item) => (
+          <div key={`${item.chatId}:${item.topicId}`}>
+            <Logo project={item.project} title={item.title} size={34} />
+            <div>
+              <Link href={topicPath(item)} dir="auto" className="one line-up">
+                {item.title}
+              </Link>
+              <p dir="auto" className="one line-up muted small">
+                {brief(
+                  item.requests.at(-1)?.text ||
+                    t('ادامهٔ کار روزهای قبل', 'Continued from an earlier day'),
+                  160,
+                )}
+              </p>
+            </div>
+            <span className="faces">
+              {item.people.slice(0, 4).map((name) => (
+                <Face key={name} name={name} />
+              ))}
+            </span>
+            <span className="muted small">
+              {item.confirmedBy &&
+                t(`تأیید از ${item.confirmedBy}`, `Confirmed by ${item.confirmedBy}`)}
+            </span>
+            <StateTag status={item.status} />
+          </div>
+        ))}
+      </div>
+    </section>
   );
-  return [`# ${title}`, ...parts].join('\n\n');
 }

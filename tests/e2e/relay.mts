@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  memorySchema,
   panelActionSchema,
   runnerMessageSchema,
   type RelayMessage,
@@ -70,6 +71,10 @@ createServer(async (request, response) => {
     await hub.handleRunner(runnerMessageSchema.parse(JSON.parse(body)));
     return send(hub.panelState(1));
   }
+  if (url.pathname === '/test/memory') {
+    hub.saveMemory(memorySchema.parse(JSON.parse(body)));
+    return send({ ok: true });
+  }
   if (url.pathname === '/test/shot') {
     const { taskId, place } = JSON.parse(body) as { taskId: number; place: number };
     return send(hub.saveShot(taskId, place, dot));
@@ -82,6 +87,13 @@ createServer(async (request, response) => {
   }
   if (url.pathname === '/panel/state')
     return send(hub.panelState(Number(url.searchParams.get('days'))));
+  if (url.pathname === '/panel/history')
+    return send(hub.panelHistory(Number(url.searchParams.get('days'))));
+  const project = /^\/panel\/projects\/([\w.-]+)$/.exec(url.pathname);
+  if (project) {
+    const found = hub.panelProject(project[1]!);
+    return found ? send(found) : send({}, 404);
+  }
   const shot = /^\/panel\/shots\/(\d+)\/(\d+)$/.exec(url.pathname);
   if (shot) {
     if (!hub.shot(Number(shot[1]), Number(shot[2]))) return send({}, 404);

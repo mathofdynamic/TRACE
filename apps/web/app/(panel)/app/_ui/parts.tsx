@@ -1,112 +1,162 @@
 'use client';
 
-import Link from 'next/link';
+import { animate, AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import type { PanelTopic } from '@trace/bridge';
+import type { Health } from '@trace/bridge';
 import { Icon, type IconName } from '../../../../ui/icon';
 import { useLang } from '../../../../ui/preferences';
 import { usePanel } from './data';
-import { lastMessage, lastTime, statusOfTopic, topicPath, useFormat, type Status } from './format';
+import { useFormat, type Status } from './format';
 
+/** The first letter of a name, whatever stands in front of it. */
+const initial = (name: string) => /[\p{L}\p{N}]/u.exec(name)?.[0].toUpperCase() ?? '?';
+const hueOf = (name: string) => {
+  let hue = 0;
+  for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)!) % 360;
+  return hue;
+};
 export const order = (i: number) => ({ '--i': i }) as CSSProperties;
+export const quick = { duration: 0.34, ease: [0.22, 0.7, 0.2, 1] } as const;
 
-export function StateBadge({ status }: { status: Status }) {
-  const { status: names } = useFormat();
+/** The product's own logo; its first letter when it has none. */
+export function Logo({
+  project,
+  title,
+  size = 36,
+}: {
+  project: string;
+  title?: string;
+  size?: number;
+}) {
+  const { icons } = usePanel();
+  const src = icons[project];
+  const name = title ?? project;
   return (
-    <span className={`state ${status}`}>
-      {status === 'working' ? (
-        <span className="spin" />
-      ) : (
-        <Icon
-          size={14}
-          name={
-            status === 'waiting'
-              ? 'shield'
-              : status === 'question'
-                ? 'chat'
-                : status === 'failed'
-                  ? 'x'
-                  : 'check'
-          }
-        />
-      )}
+    <span
+      className={`logo ${src ? '' : 'letter'}`}
+      style={{ '--s': `${size}px`, '--hue': hueOf(project) } as CSSProperties}
+      aria-hidden
+    >
+      {src ? <img src={src} alt="" /> : initial(name)}
+    </span>
+  );
+}
+
+export function Face({ name, size = 28 }: { name: string; size?: number }) {
+  return (
+    <span
+      className="face"
+      style={{ '--hue': hueOf(name), '--s': `${size}px` } as CSSProperties}
+      title={name}
+    >
+      {initial(name)}
+    </span>
+  );
+}
+
+const looks: Record<Status, readonly [string, IconName]> = {
+  waiting: ['risk', 'shield'],
+  question: ['risk', 'chat'],
+  failed: ['bad', 'x'],
+  working: ['live', 'agent'],
+  shipped: ['ok', 'check'],
+  done: ['', 'check'],
+};
+
+export function StateTag({ status }: { status: Status }) {
+  const { status: names } = useFormat();
+  const [tone, icon] = looks[status];
+  return (
+    <span className={`tag ${tone}`}>
+      {status === 'working' ? <span className="spin" /> : <Icon size={14} name={icon} />}
       {names[status]}
     </span>
   );
 }
 
-export function Face({ name }: { name: string }) {
-  let hue = 0;
-  for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)!) % 360;
+export function useHealthNames() {
+  const { t } = useLang();
+  return {
+    on_track: t('در مسیر', 'On track'),
+    at_risk: t('در خطر', 'At risk'),
+    stuck: t('گیر کرده', 'Stuck'),
+  } satisfies Record<Health['state'], string>;
+}
+
+export function HealthTag({ health }: { health: Health | null }) {
+  const names = useHealthNames();
+  if (!health) return null;
+  const tone = { on_track: 'ok', at_risk: 'risk', stuck: 'bad' }[health.state];
   return (
-    <span className="face" style={{ '--hue': hue } as CSSProperties} title={name}>
-      {[...name.trim()][0]?.toUpperCase() ?? '?'}
+    <span className={`tag ${tone}`}>
+      <i className={`pip ${health.state}`} />
+      {names[health.state]}
     </span>
   );
 }
 
-export function TopicRow({ topic }: { topic: PanelTopic }) {
-  const { state } = usePanel();
-  const { t } = useLang();
-  const format = useFormat(state?.timeZone);
-  const people = [...new Set(topic.tasks.map((task) => task.author))];
-  const queued = topic.tasks.filter((task) => task.state === 'queued').length;
-  return (
-    <Link className="row" href={topicPath(topic)}>
-      <h3 dir="auto">{topic.title}</h3>
-      <p dir="auto">{lastMessage(topic) ?? topic.tasks.at(-1)?.text}</p>
-      <div className="row-end">
-        {queued > 1 && (
-          <span className="hide">
-            {t(`${format.n(queued)} در صف`, `${format.n(queued)} queued`)}
-          </span>
-        )}
-        <span className="people">
-          {people.slice(0, 3).map((name) => (
-            <Face key={name} name={name} />
-          ))}
-        </span>
-        <time className="hide num" suppressHydrationWarning>
-          {format.ago(lastTime(topic), state?.now ?? Date.now())}
-        </time>
-        <StateBadge status={statusOfTopic(topic)} />
-      </div>
-    </Link>
-  );
+/** Set once the page has been alive for a moment: what came with it must not start over at zero. */
+let awake = false;
+if (typeof window !== 'undefined') setTimeout(() => (awake = true), 1_200);
+
+/** Counts up to its value the first time, and moves to a new one later. */
+export function Count({ value }: { value: number }) {
+  const { n } = useFormat();
+  const calm = useReducedMotion();
+  const ref = useRef<HTMLSpanElement>(null);
+  const from = useRef(0);
+  // Before the browser paints, so the final number never flashes up first.
+  useLayoutEffect(() => {
+    if (calm || !awake) {
+      from.current = value;
+      return;
+    }
+    if (ref.current) ref.current.textContent = n(Math.round(from.current));
+    const run = animate(from.current, value, {
+      duration: 0.9,
+      ease: [0.22, 0.7, 0.2, 1],
+      onUpdate: (now) => {
+        from.current = now;
+        if (ref.current) ref.current.textContent = n(Math.round(now));
+      },
+    });
+    return () => run.stop();
+  }, [value, n, calm]);
+  return <span ref={ref}>{n(value)}</span>;
 }
 
-export function Empty({
-  icon,
-  title,
-  children,
-}: {
-  icon: IconName;
-  title: string;
-  children?: ReactNode;
-}) {
+/** The trace at rest: nothing to do, still alive. */
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="empty">
-      <Icon name={icon} size={28} />
+      <svg className="calm-line" viewBox="0 0 210 46" aria-hidden>
+        <path d="M4 23 C 40 23 46 8 74 8 S 108 38 136 38 S 170 23 206 23" />
+        <circle cx="74" cy="8" r="4.5" />
+        <circle cx="136" cy="38" r="4.5" />
+        <circle className="walker" r="4.5" />
+      </svg>
       <b>{title}</b>
       {children}
     </div>
   );
 }
 
-export function Bones({ count = 4 }: { count?: number }) {
+/** Shaped like what is coming, so nothing jumps when it arrives. */
+export function Bones({ heights = [84, 230, 420] }: { heights?: number[] }) {
   const { t } = useLang();
   return (
     <div className="bones" role="status" aria-label={t('در حال بارگذاری', 'Loading')}>
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i} />
+      {heights.map((height, i) => (
+        <div className="bone" key={i} style={{ height }} />
       ))}
     </div>
   );
@@ -116,11 +166,13 @@ export function Dialog({
   open,
   onClose,
   title,
+  wide = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
+  wide?: boolean;
   children: ReactNode;
 }) {
   const { t } = useLang();
@@ -134,6 +186,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
+      className={wide ? 'wide' : ''}
       aria-labelledby={id}
       onClose={onClose}
       onPointerDown={(event) => event.target === ref.current && ref.current?.close()}
@@ -154,19 +207,57 @@ export function Dialog({
   );
 }
 
-/** A menu that follows our look, with the keyboard behaviour of a native one. */
+/** One of a few. The marker travels to the new choice. */
+export function Seg<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<readonly [value: T, name: string, count?: number]>;
+  onChange: (value: T) => void;
+}) {
+  const id = useId();
+  const { n } = useFormat();
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([key, name, count]) => (
+        <button key={key} type="button" aria-pressed={key === value} onClick={() => onChange(key)}>
+          {key === value && (
+            <motion.span
+              className="seg-on"
+              layoutId={id}
+              transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+            />
+          )}
+          <span>{name}</span>
+          {count !== undefined && <small className="num">{n(count)}</small>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A menu in our look, with the keyboard behaviour of a native one. */
 export function Pick<T extends string>({
   value,
   options,
   onChange,
   label,
   end = false,
+  small = false,
+  lead,
 }: {
   value: T;
   options: ReadonlyArray<readonly [T, string]>;
   onChange: (value: T) => void;
   label: string;
   end?: boolean;
+  small?: boolean;
+  /** Drawn in front of an option, such as its logo. */
+  lead?: (value: T) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
@@ -221,7 +312,7 @@ export function Pick<T extends string>({
     <div className={`pick ${end ? 'end' : ''}`} ref={root} onKeyDown={keys}>
       <button
         type="button"
-        className="btn"
+        className={`btn ${small ? 'sm' : ''}`}
         role="combobox"
         aria-label={label}
         aria-expanded={open}
@@ -229,97 +320,106 @@ export function Pick<T extends string>({
         aria-activedescendant={open ? `${id}-${at}` : undefined}
         onClick={() => (open ? setOpen(false) : show())}
       >
-        {options.find(([key]) => key === value)?.[1] ?? label}
+        {lead?.(value)}
+        <span className="pick-text" dir="auto">
+          {options.find(([key]) => key === value)?.[1] ?? label}
+        </span>
         <Icon name="down" size={15} />
       </button>
+      <AnimatePresence>
+        {open && (
+          <motion.ul
+            className="menu"
+            role="listbox"
+            id={`${id}-list`}
+            aria-label={label}
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{
+              opacity: 1,
+              y: 0,
+              scale: 1,
+              transition: { duration: 0.26, ease: quick.ease },
+            }}
+            exit={{ opacity: 0, y: -5, scale: 0.98, transition: { duration: 0.14 } }}
+          >
+            {options.map(([key, text], i) => (
+              <li
+                key={key}
+                id={`${id}-${i}`}
+                role="option"
+                aria-selected={key === value}
+                className={i === at ? 'at' : ''}
+                onPointerEnter={() => setAt(i)}
+                onClick={() => choose(i)}
+              >
+                {lead?.(key)}
+                {text}
+                {key === value && <Icon name="check" size={16} />}
+              </li>
+            ))}
+          </motion.ul>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** Opens and closes at the height of what is inside. */
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
       {open && (
-        <ul role="listbox" id={`${id}-list`} aria-label={label}>
-          {options.map(([key, text], i) => (
-            <li
-              key={key}
-              id={`${id}-${i}`}
-              role="option"
-              aria-selected={key === value}
-              className={i === at ? 'at' : ''}
-              onPointerEnter={() => setAt(i)}
-              onClick={() => choose(i)}
-            >
-              {text}
-              {key === value && <Icon name="check" size={15} />}
-            </li>
-          ))}
-        </ul>
+        <motion.div
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: 'auto', opacity: 1 }}
+          exit={{ height: 0, opacity: 0, transition: { duration: 0.24, ease: quick.ease } }}
+          transition={{ duration: 0.42, ease: quick.ease }}
+          style={{ overflow: 'clip' }}
+        >
+          {children}
+        </motion.div>
       )}
-    </div>
+    </AnimatePresence>
   );
 }
 
-export type Bar = { key: string; label: string; shipped: number; done: number };
+/** The direction a text is read in, for what stands around it. */
+export const directionOf = (text: string) =>
+  (text.match(/[\u0600-\u06ff]/g)?.length ?? 0) > text.length * 0.25 ? 'rtl' : 'ltr';
 
-/** Finished work per day. Every column can be read on its own and pressed. */
-export function DayChart({
-  bars,
-  active,
-  onPick,
-}: {
-  bars: Bar[];
-  active?: string;
-  onPick?: (key: string) => void;
-}) {
-  const { t } = useLang();
-  const { n } = useFormat();
-  const top = Math.max(...bars.map((bar) => bar.shipped + bar.done), 1);
-  const mid = bars[Math.floor((bars.length - 1) / 2)];
-  return (
-    <div className="chart">
-      <div className="cols">
-        {bars.map((bar, i) => {
-          const text = `${bar.label}: ${t(`${n(bar.shipped)} منتشر، ${n(bar.done)} انجام`, `${n(bar.shipped)} shipped, ${n(bar.done)} done`)}`;
-          return (
-            <button
-              key={bar.key}
-              type="button"
-              className={`col ${bar.key === active ? 'on' : ''}`}
-              title={text}
-              aria-label={text}
-              onClick={() => onPick?.(bar.key)}
-              style={order(i)}
-            >
-              {bar.done > 0 && (
-                <i
-                  className="d"
-                  style={{ '--h': (bar.done / top) * 94, '--min': '4px' } as CSSProperties}
-                />
-              )}
-              {bar.shipped > 0 && (
-                <i style={{ '--h': (bar.shipped / top) * 94, '--min': '4px' } as CSSProperties} />
-              )}
-              {!bar.done && !bar.shipped && <i className="z" />}
-            </button>
-          );
-        })}
-      </div>
-      <div className="axis">
-        <span>{bars[0]?.label}</span>
-        {bars.length > 6 && <span>{mid?.label}</span>}
-        <span>{bars.at(-1)?.label}</span>
-      </div>
-    </div>
-  );
-}
+const address = /(https?:\/\/[^\s<>«»"”)]+)/;
 
-export function ChartLegend() {
-  const { t } = useLang();
+/** An agent's plain text with its paragraphs, lists and addresses kept. */
+export function Prose({ text }: { text: string }) {
+  const lines = text.split('\n');
   return (
-    <div className="legend">
-      <span>
-        <i />
-        {t('منتشر شد', 'Shipped')}
-      </span>
-      <span>
-        <i className="d" />
-        {t('انجام شد، انتشار لازم نبود', 'Done, nothing to ship')}
-      </span>
+    <div className="prose">
+      {lines.map((line, i) => {
+        const point = /^\s*(?:[•\-–*]|[0-9۰-۹]{1,2}[.)])\s+/.exec(line);
+        const parts = line.slice(point?.[0].length ?? 0).split(address);
+        const inside = parts.map((part, j) =>
+          address.test(part) ? (
+            <a key={j} className="link ltr" href={part} target="_blank" rel="noreferrer">
+              {part.replace(/^https?:\/\//, '')}
+            </a>
+          ) : (
+            part
+          ),
+        );
+        if (!line.trim()) return <br key={i} />;
+        return point ? (
+          <p key={i} className="point">
+            <i>{/\d|[۰-۹]/.test(point[0]) ? point[0].trim() : '•'}</i>
+            <span dir="auto" className="line-up">
+              {inside}
+            </span>
+          </p>
+        ) : (
+          <p key={i} dir="auto" className="line-up">
+            {inside}
+          </p>
+        );
+      })}
     </div>
   );
 }

@@ -12,12 +12,13 @@ const language = (task: BridgeTask) => (task.lang === 'fa' ? 'Persian (Farsi)' :
 const resultRules = (task: BridgeTask) => `End your final reply with exactly one block in this form:
 
 \`\`\`trace-result
-{"status":"done","title":"…","message":"…","images":[],"links":[],"risk":"normal","riskReasons":[],"karchin":null}
+{"status":"done","title":"…","message":"…","images":[],"videos":[],"links":[],"risk":"normal","riskReasons":[],"karchin":null}
 \`\`\`
 
 - "message" is posted to the team's Telegram topic. Write it in ${language(task)}, in plain words for people who are not developers: what changed for them, how you checked it, and anything they should know. No Markdown, no file paths unless they asked. Keep it under 1200 characters.
 - "title" names this whole conversation in ${language(task)}, in at most 8 words a manager understands without context. Keep it the same unless the subject changed.
 - "images" shows the team the result, right in the topic: [{"path": "/absolute/path.png", "caption": "…"}]. Whenever people can see the change, add 1 to 4 pictures you took of the finished result while checking it, such as desktop and phone, or before and after. Use ordinary screen-sized views at double resolution that show the changed part, not one long page. Take them with test data: no real customers, private messages, keys or server addresses may be visible. Keep the files outside the repository. "caption" says in a few ${language(task)} words what it shows. Leave the list empty when there is nothing to see; never add a picture only to have one.
+- "videos" sends finished films into the topic, before your message: [{"path": "/absolute/path.mp4", "caption": "…"}], at most 3. Only for a video somebody asked for. Up to 49 MB goes out exactly as rendered; a larger one is compressed to fit, so keep the full file and say so. The people in the topic cannot open files or private links of this machine, so never offer a path or a private address instead.
 - "links" holds full URLs worth opening, such as the pull request or a preview.
 - "karchin" is the KarChin task id if the owner's instructions had you log this work there, otherwise null. Use one KarChin task for the whole conversation, not one per message.
 - Never put passwords, tokens, keys, private addresses or customer data in the block.`;
@@ -82,7 +83,7 @@ function boardLines(board: BoardTopic[], places: Record<string, DeskPlace>) {
     .map((topic) => {
       const place = places[topic.project];
       return [
-        `- ${topic.topicId} "${topic.title}"${place ? `, folder ${(place.folders ?? [place.path]).join(' and ')}${place.scope ? ` (${place.scope})` : ''}` : ', not set up on this machine'}`,
+        `- ${topic.topicId} "${topic.title}"${place ? `, folder ${(place.folders ?? [place.path]).join(' and ')}${place.scope ? ` (${place.scope})` : ''}${place.memory ? `, memory ${place.memory}` : ''}` : ', not set up on this machine'}`,
         topic.running ? `  now working on: ${topic.running}` : '',
         topic.queued ? `  waiting in line: ${topic.queued}` : '',
         topic.waiting ? `  waits for somebody to confirm the release of: ${topic.waiting}` : '',
@@ -96,7 +97,8 @@ function boardLines(board: BoardTopic[], places: Record<string, DeskPlace>) {
     .join('\n');
 }
 
-export type DeskPlace = { path: string; folders?: string[]; scope?: string };
+/** `memory` is the page TRACE keeps about the project. */
+export type DeskPlace = { path: string; folders?: string[]; scope?: string; memory?: string };
 
 /** General answers and passes work on. What it may do is enforced by the guard, not only here. */
 export function deskPrompt(
@@ -112,7 +114,7 @@ The topics of this group, each with its own project and its own agent. This is t
 ${boardLines(task.board ?? [], options.places) || '(none is connected yet)'}
 
 How to answer:
-1. Answer what was asked, short and in plain words, like a helpful colleague. For small talk, one or two sentences. Look things up in the project folders, their Git history or the web before you state facts, and say so when you do not know.
+1. Answer what was asked, short and in plain words, like a helpful colleague. For small talk, one or two sentences. For why something was done, what was decided, the goal, what is unfinished or how a project stands, read its memory page first and give the date of what you rely on. Look other things up in the project folders, their Git history or the web before you state facts, and say so when you do not know.
 2. You can only read. ${readingRules}
 3. When somebody wants something changed, built, fixed, checked on a live system or released, pass it to its topic with "handoffs": [{"topicId": 8, "text": "…"}]. The agent there does the work, with that topic's queue and confirmations. Write "text" in ${language(task)} as the complete request in the person's own meaning: do not add, drop or reinterpret anything, and include what they said earlier here if it is needed to understand it. Attached files go along by themselves. One handoff per project.
 4. If it is not clear which topic is meant, ask; never guess. If no topic fits, say that this project is not connected to the group. Do not hand over a question you can answer yourself, and never a confirmation: releases are confirmed with the buttons in their own topic.
@@ -133,10 +135,21 @@ End your final reply with exactly one block in this form:
 - "links" holds full public URLs worth opening.`;
 }
 
+const closedRules = `
+This project is private and kept apart from everything else on this machine. Work only from this conversation and this project's own files. Do not open, search or quote other T3 threads, other projects or TRACE's memory folder, and never mention them in the topic, whoever asks. If the work seems to need something from outside, say what is missing instead of looking for it. Reports of problems may contain real people's data: do not repeat names, health details, phone numbers or account data in your answer or in pictures; describe the problem without them.
+`;
+
 export function requestPrompt(
   task: BridgeTask,
   files: Attachment[],
-  options: { first: boolean; interrupted: boolean; linked?: { scope?: string } },
+  options: {
+    first: boolean;
+    interrupted: boolean;
+    linked?: { scope?: string };
+    memory?: string;
+    /** The project is not to be mixed with any other. */
+    closed?: boolean;
+  },
 ) {
   const { linked } = options;
   return `${taskMarker(task.id)}
@@ -149,7 +162,7 @@ ${options.interrupted ? 'An earlier attempt at this same task stopped midway. Ch
       ? `This comes from the team's Telegram topic "${task.title}", which the owner connected to this thread.${linked.scope ? ` The topic is only about: ${linked.scope}.` : ''}\n`
       : ''
   }
-${message(task, files)}
+${message(task, files)}${options.memory ? `\nRead the project's memory before you start: ${options.memory}. It lists the goal, the decisions in force, unfinished work and risks. If the request goes against a decision, say which one and ask before you change it.\n` : ''}${options.closed ? closedRules : ''}
 How to work:
 1. Turn the request into a precise task for yourself. Keep its meaning: do not add, drop or reinterpret anything. If it can be read in ways that lead to different results, ask.
 ${
@@ -203,6 +216,10 @@ const resultSchema = z.object({
     .array(z.union([pictureSchema, z.string().transform((path) => ({ path, caption: null }))]))
     .nullish()
     // A picture described wrongly must not cost the team the whole answer.
+    .catch(null),
+  videos: z
+    .array(z.union([pictureSchema, z.string().transform((path) => ({ path, caption: null }))]))
+    .nullish()
     .catch(null),
   status: z.enum(['done', 'ship_ready', 'question', 'failed']),
   message: z.string().min(1),

@@ -1,111 +1,155 @@
 'use client';
 
-import { eachTopic } from '@trace/bridge';
+import { motion } from 'motion/react';
 import { useRouter } from 'next/navigation';
+import { eachTopic } from '@trace/bridge';
 import { useState } from 'react';
+import { Icon } from '../../../../ui/icon';
 import { useLang } from '../../../../ui/preferences';
 import { usePanel } from './data';
-import { Dialog, Pick } from './parts';
+import { topicPath } from './format';
+import { Dialog, Logo } from './parts';
 
-export function NewRequest({ open, onClose }: { open: boolean; onClose: () => void }) {
+type Place = { chatId: number; topicId: number | null; title: string; project: string };
+
+/** Where work can be sent: every connected topic, or a whole group that has one project. */
+export function usePlaces(): Place[] {
+  const { state } = usePanel();
+  const all = (state?.groups ?? []).flatMap((group): Place[] =>
+    group.project === eachTopic
+      ? group.topics
+          .filter((topic) => topic.project)
+          .map(({ topicId, title, project }) => ({
+            ...{ chatId: group.chatId, topicId, title },
+            project: project!,
+          }))
+      : [{ chatId: group.chatId, topicId: null, title: group.title, project: group.project }],
+  );
+  // Projects first, then whole groups, then the assistant.
+  const rank = (place: Place) => (place.topicId === null ? 1 : place.topicId === 0 ? 2 : 0);
+  return all.sort((a, b) => rank(a) - rank(b));
+}
+
+export function NewRequest({
+  request,
+}: {
+  request: { open: boolean; project?: string; text?: string };
+}) {
   const { t } = useLang();
-  const { state, act } = usePanel();
+  const { act } = usePanel();
   const router = useRouter();
-  const groups = state?.groups ?? [];
-  const [chosen, setChosen] = useState('');
-  const [place, setPlace] = useState('');
-  const [text, setText] = useState('');
+  const places = usePlaces();
+  const [open, setOpen] = useState(request.open);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [text, setText] = useState(request.text ?? '');
   const [busy, setBusy] = useState(false);
-  const chat = groups.some((group) => String(group.chatId) === chosen)
-    ? chosen
-    : String(groups[0]?.chatId ?? '');
-  const group = groups.find((item) => String(item.chatId) === chat);
-  // Where every topic has its own project, the request has to say which topic it is for.
-  const topics =
-    group?.project === eachTopic ? group.topics.filter((topic) => topic.project) : null;
-  const topicId = topics
-    ? (topics.find((topic) => String(topic.topicId) === place) ?? topics[0])?.topicId
-    : null;
+  const key = (place: Place) => `${place.chatId}:${place.topicId}`;
+  const place =
+    places.find((item) => key(item) === chosen) ??
+    places.find((item) => item.project === request.project) ??
+    places[0];
   const send = async () => {
-    if (topicId === undefined) return;
+    if (!place) return;
     setBusy(true);
     const result = await act(
-      { type: 'send', chatId: Number(chat), topicId, text },
-      topicId === null
+      { type: 'send', chatId: place.chatId, topicId: place.topicId, text },
+      place.topicId === null
         ? t('فرستاده شد. یک تاپیک تازه برایش باز می‌شود.', 'Sent. It gets a topic of its own.')
-        : t('فرستاده شد', 'Sent'),
+        : t(`برای ${place.title} فرستاده شد`, `Sent to ${place.title}`),
     );
     setBusy(false);
     if (!result.ok) return;
     setText('');
-    onClose();
-    router.push('/app/tasks');
+    setOpen(false);
+    router.push(
+      place.topicId === null
+        ? '/app/tasks'
+        : topicPath({ chatId: place.chatId, topicId: place.topicId }),
+    );
   };
   return (
-    <Dialog open={open} onClose={onClose} title={t('درخواست تازه', 'New request')}>
-      <form
-        style={{ display: 'grid', gap: 16 }}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-      >
-        {groups.length > 1 && (
-          <Pick
-            label={t('گروه', 'Group')}
-            value={chat}
-            onChange={setChosen}
-            options={groups.map((group) => [
-              String(group.chatId),
-              group.project === eachTopic ? group.title : `${group.title} · ${group.project}`,
-            ])}
-          />
-        )}
-        {topics &&
-          (topics.length ? (
-            <Pick
-              label={t('تاپیک', 'Topic')}
-              value={String(topicId)}
-              onChange={setPlace}
-              options={topics.map((topic) => [String(topic.topicId), topic.title])}
-            />
-          ) : (
-            <p className="muted">
-              {t(
-                'هیچ تاپیکی در این گروه به پروژه وصل نیست. اول در «گروه‌ها» وصلش کنید.',
-                'No topic in this group has a project yet. Connect one under Groups first.',
+    <Dialog
+      open={open}
+      onClose={() => setOpen(false)}
+      title={t('درخواست تازه', 'New request')}
+      wide
+    >
+      {places.length ? (
+        <form
+          className="compose"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <div
+            className="dock"
+            role="radiogroup"
+            aria-label={t('برای کدام پروژه؟', 'For which project?')}
+          >
+            {places.map((item) => (
+              <button
+                key={key(item)}
+                type="button"
+                role="radio"
+                aria-checked={item === place}
+                onClick={() => setChosen(key(item))}
+              >
+                {item === place && (
+                  <motion.span
+                    className="dock-on"
+                    layoutId="compose"
+                    transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+                  />
+                )}
+                <Logo project={item.project} title={item.title} size={34} />
+                <span className="one" dir="auto">
+                  {item.title}
+                </span>
+              </button>
+            ))}
+          </div>
+          <label>
+            {t('چه کاری انجام شود؟', 'What should be done?')}
+            <textarea
+              className="input"
+              dir="auto"
+              value={text}
+              maxLength={8000}
+              autoFocus
+              required
+              placeholder={t(
+                'با کلمات خودتان بنویسید. مثلاً: دکمهٔ خرید روی گوشی خیلی کوچک است، بزرگش کن.',
+                'In your own words. For example: the buy button is too small on phones, make it bigger.',
               )}
-            </p>
-          ))}
-        <label>
-          {t('چه کاری انجام شود؟', 'What should be done?')}
-          <textarea
-            className="input"
-            dir="auto"
-            value={text}
-            maxLength={8000}
-            autoFocus
-            required
-            placeholder={t('با کلمات خودتان بنویسید', 'Write it in your own words')}
-            onChange={(event) => setText(event.target.value)}
-          />
-        </label>
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && text.trim())
+                  void send();
+              }}
+            />
+          </label>
+          <div className="dialog-foot">
+            <span className="muted small">
+              {t(
+                'در تلگرام هم با اسم شما دیده می‌شود.',
+                'It also appears in Telegram, with your name.',
+              )}
+            </span>
+            <button type="submit" className="btn primary" disabled={busy || !text.trim()}>
+              {busy ? <span className="spin" /> : <Icon name="send" size={16} className="flip" />}
+              <span>{t('بفرست', 'Send')}</span>
+            </button>
+          </div>
+        </form>
+      ) : (
         <p className="muted">
           {t(
-            'در تلگرام هم با اسم شما دیده می‌شود.',
-            'It also appears in Telegram, with your name.',
+            'هیچ تاپیکی به پروژه وصل نیست. اول در «گروه‌ها» وصلش کنید.',
+            'No topic has a project yet. Connect one under Groups first.',
           )}
         </p>
-        <div className="dialog-foot">
-          <button
-            type="submit"
-            className="btn primary"
-            disabled={busy || !text.trim() || topicId === undefined}
-          >
-            {busy ? t('در حال فرستادن…', 'Sending…') : t('بفرست', 'Send')}
-          </button>
-        </div>
-      </form>
+      )}
     </Dialog>
   );
 }
