@@ -82,6 +82,7 @@ const noSidewaysScroll = async (page: Page) =>
     await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     ),
+    `${page.url()} must not scroll sideways`,
   ).toBeLessThanOrEqual(0);
 
 test.beforeEach(() => call('reset'));
@@ -177,7 +178,7 @@ test.describe('panel', () => {
     await page.goto('/app');
     await expect(page.getByText('Three steps to the first task')).toBeVisible();
     await connect(page);
-    await expect(page.getByText('Shop team')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Shop team' })).toBeVisible();
   });
 
   test('follows a request from Telegram to a confirmed release', async ({ page }) => {
@@ -185,7 +186,7 @@ test.describe('panel', () => {
     await connect(page);
     await write('Change the monthly price to 29');
     await page.goto('/app');
-    await expect(page.getByText('In progress').first()).toBeVisible();
+    await expect(page.getByRole('link', { name: /Change the monthly price/ })).toBeVisible();
     await runner({ type: 'started', taskId: 1, threadId: 't', link: 'https://t3.example/t' });
     await result(1, {
       status: 'confirm',
@@ -203,8 +204,87 @@ test.describe('panel', () => {
     await expect(page.getByText('It is live.')).toBeVisible();
     await expect(page.getByText('confirmed shipping')).toBeVisible();
     await page.goto('/app/reports');
-    await expect(page.getByRole('link', { name: 'Monthly price' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Monthly price' }).first()).toBeVisible();
     await expect(page.getByText('Confirmed by Owner')).toBeVisible();
+  });
+
+  test('shows a manager how a project stands, and counts only what a person confirmed', async ({
+    page,
+  }) => {
+    await signIn(page);
+    await connect(page);
+    const note = { at: Date.now(), why: null, closedAt: null, closedBy: null, state: 'active' };
+    await call('memory', {
+      version: 1,
+      project: 'shop',
+      updatedAt: Date.now(),
+      about: 'A shop for lamps',
+      health: { state: 'at_risk', why: 'Payments fail on phones', at: Date.now() },
+      work: [
+        {
+          id: 'w1',
+          at: Date.now(),
+          title: 'New checkout',
+          request: 'Make paying easier',
+          why: 'Many people gave up',
+          result: 'One page instead of four',
+          status: 'done',
+          live: true,
+          checked: 'Bought a lamp',
+          telegram: true,
+          commits: 3,
+        },
+      ],
+      decisions: [
+        {
+          ...note,
+          id: 'd1',
+          text: 'Cards only',
+          why: 'Cash costs too much',
+          proof: { quote: 'let us take cards only', found: true },
+          person: false,
+        },
+      ],
+      risks: [],
+      open: [{ ...note, id: 'o1', text: 'Sign the bank contract', proof: null, person: true }],
+      suggestion: {
+        text: 'People buy lamps online',
+        results: [
+          { id: 's1', text: 'A card works', state: 'ready', proof: 'Tested', by: null, at: null },
+          { id: 's2', text: 'Refunds work', state: 'open', proof: null, by: null, at: null },
+        ],
+        suggested: true,
+        by: null,
+        at: Date.now(),
+      },
+      reached: [],
+    });
+    await page.goto('/app');
+    await expect(page.getByRole('button', { name: /1\s*at risk/ })).toBeVisible();
+    await expect(page.getByText('Sign the bank contract')).toBeVisible();
+
+    await page.keyboard.press('Control+k');
+    await page.getByRole('combobox', { name: 'Search everything' }).fill('cards');
+    await page.getByRole('option', { name: /Cards only/ }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('shop');
+    await noSidewaysScroll(page);
+    await page.getByRole('button', { name: 'Cards only' }).click();
+    await expect(page.getByText('let us take cards only')).toBeVisible();
+    await page.getByRole('button', { name: /What is left/ }).click();
+    await page.getByRole('button', { name: 'It’s done' }).click();
+    await expect(page.getByText('Nothing unfinished is recorded')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Change it' }).click();
+    await page.getByRole('button', { name: 'Remove result 2' }).click();
+    await page.getByRole('button', { name: 'Another result' }).click();
+    await page.getByRole('textbox', { name: 'Result 2' }).fill('Lamps arrive within a week');
+    await page.getByRole('dialog').getByRole('button', { name: 'Accept goal' }).click();
+    await expect(page.getByRole('img', { name: '0 of 2 results confirmed' })).toBeVisible();
+    await page.getByRole('button', { name: 'Reached' }).click();
+    await expect(page.getByRole('img', { name: '1 of 2 results confirmed' })).toBeVisible();
+    await expect(page.getByText('Confirmed by Owner')).toBeVisible();
+    await page.goto('/app');
+    await expect(page.getByRole('img', { name: '1 of 2 results confirmed' })).toBeVisible();
   });
 
   test('shows pictures of the result and stops running work', async ({ page }) => {

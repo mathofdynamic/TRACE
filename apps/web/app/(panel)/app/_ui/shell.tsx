@@ -1,36 +1,71 @@
 'use client';
 
+import { motion } from 'motion/react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Icon, Mark, type IconName } from '../../../../ui/icon';
-import { useLang } from '../../../../ui/preferences';
+import { LangSwitch, ThemeSwitch, useLang } from '../../../../ui/preferences';
 import { usePanel } from './data';
 import { statusOfTopic, useFormat } from './format';
 import { NewRequest } from './new-request';
+import { Palette } from './palette';
+import { Dialog, Logo } from './parts';
+import { byUrgency, projectPath } from './projects';
+
+const glide = { type: 'spring', stiffness: 420, damping: 38 } as const;
 
 export function Shell({ children }: { children: ReactNode }) {
   const { t } = useLang();
-  const { state, problem, refresh } = usePanel();
-  const format = useFormat(state?.timeZone);
+  const { state, problem, refresh, request, ask } = usePanel();
+  const { n, ago } = useFormat(state?.timeZone);
   const pathname = usePathname();
-  const [asking, setAsking] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [more, setMore] = useState(false);
   const waiting =
-    state?.topics.filter((topic) =>
-      ['waiting', 'question', 'failed'].includes(statusOfTopic(topic)),
-    ).length ?? 0;
+    state?.topics.filter((topic) => ['waiting', 'question'].includes(statusOfTopic(topic)))
+      .length ?? 0;
+  const working = state?.topics.filter((topic) => statusOfTopic(topic) === 'working').length ?? 0;
   const items: Array<{ href: string; icon: IconName; label: string; count?: number }> = [
-    { href: '/app', icon: 'home', label: t('امروز', 'Today'), count: waiting },
+    { href: '/app', icon: 'home', label: t('نمای کلی', 'Overview'), count: waiting },
     { href: '/app/tasks', icon: 'queue', label: t('کارها', 'Tasks') },
+    { href: '/app/projects', icon: 'folder', label: t('پروژه‌ها', 'Projects') },
     { href: '/app/reports', icon: 'report', label: t('گزارش‌ها', 'Reports') },
     { href: '/app/groups', icon: 'group', label: t('گروه‌ها', 'Groups') },
-    { href: '/app/projects', icon: 'folder', label: t('پروژه‌ها', 'Projects') },
     { href: '/app/settings', icon: 'settings', label: t('تنظیمات', 'Settings') },
   ];
   const isAt = (href: string) => (href === '/app' ? pathname === href : pathname.startsWith(href));
   const here = items.find((item) => isAt(item.href));
-  const deep = here && here.href !== '/app' && pathname !== here.href;
-  const online = state?.runner.online;
+  const parent = here && here.href !== '/app' && pathname !== here.href ? here : null;
+  const online = Boolean(state?.runner.online);
+  const projects = [...(state?.projects ?? [])].sort(byUrgency);
+
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setFinding((open) => !open);
+      }
+    };
+    // The light on the main button follows the pointer.
+    const light = (event: PointerEvent) => {
+      const button = (event.target as Element).closest?.<HTMLElement>('.btn.primary');
+      if (button)
+        button.style.setProperty(
+          '--mx',
+          `${event.clientX - button.getBoundingClientRect().left}px`,
+        );
+    };
+    addEventListener('keydown', keys);
+    addEventListener('pointermove', light, { passive: true });
+    return () => {
+      removeEventListener('keydown', keys);
+      removeEventListener('pointermove', light);
+    };
+  }, []);
+  // A page opened from the sheet closes it.
+  useEffect(() => setMore(false), [pathname]);
+
   return (
     <div className="app">
       <a className="skip" href="#content">
@@ -38,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       <aside className="side">
         <Link className="brand" href="/app">
-          <Mark size={24} />
+          <Mark size={25} />
           TRACE
         </Link>
         <nav aria-label={t('منوی پنل', 'Panel menu')}>
@@ -49,65 +84,98 @@ export function Shell({ children }: { children: ReactNode }) {
               href={item.href}
               aria-current={isAt(item.href) ? 'page' : undefined}
             >
+              {isAt(item.href) && (
+                <motion.span className="nav-on" layoutId="nav" transition={glide} />
+              )}
               <Icon name={item.icon} />
-              {item.label}
+              <span>{item.label}</span>
               {item.count ? (
                 <span className="count num" title={t('منتظر شما', 'Waiting for you')}>
-                  {format.n(item.count)}
+                  {n(item.count)}
                 </span>
               ) : null}
             </Link>
           ))}
         </nav>
-        <div className="side-foot">
-          {state && (
-            <div className="server">
-              <span className={`dot ${online ? 'on' : 'bad'}`} />
-              <b>
-                {online ? t('سرور وصل است', 'Server online') : t('سرور قطع است', 'Server offline')}
-              </b>
-              <small suppressHydrationWarning>
-                {online
-                  ? state.runner.name
-                  : state.runner.seenAt
-                    ? t(
-                        `آخرین بار ${format.ago(state.runner.seenAt, state.now)}`,
-                        `Last seen ${format.ago(state.runner.seenAt, state.now)}`,
-                      )
-                    : t('هنوز وصل نشده', 'Never connected')}
-              </small>
-            </div>
-          )}
-        </div>
+        {projects.length > 0 ? (
+          <>
+            <div className="side-title">{t('پروژه‌ها', 'Projects')}</div>
+            <nav className="side-list" aria-label={t('پروژه‌ها', 'Projects')}>
+              {projects.map((project) => {
+                const on = pathname === projectPath(project.project);
+                return (
+                  <Link
+                    key={project.project}
+                    className="nav"
+                    href={projectPath(project.project)}
+                    aria-current={on ? 'page' : undefined}
+                  >
+                    {on && (
+                      <motion.span className="nav-on" layoutId="nav-project" transition={glide} />
+                    )}
+                    <Logo project={project.project} title={project.title} size={22} />
+                    <b className="one" dir="auto">
+                      {project.title}
+                    </b>
+                    <i className={`pip ${project.health?.state ?? ''}`} />
+                  </Link>
+                );
+              })}
+            </nav>
+          </>
+        ) : (
+          <div style={{ flex: 1 }} />
+        )}
+        {state && (
+          <div className="machine">
+            <b className="one">
+              {!online
+                ? t('سرور خاموش است', 'Server is off')
+                : working
+                  ? t(`${n(working)} ایجنت مشغول`, `${working} at work`)
+                  : t('ایجنت‌ها آماده‌اند', 'Agents are ready')}
+            </b>
+            <small className="one" suppressHydrationWarning>
+              {online
+                ? state.runner.name
+                : state.runner.seenAt
+                  ? ago(state.runner.seenAt, state.now)
+                  : t('هنوز وصل نشده', 'Never connected')}
+            </small>
+            <svg className={`pulse ${online ? '' : 'off'}`} viewBox="0 0 66 26" aria-hidden>
+              <path d={online ? 'M1 13h17l4-8 6 17 5-12 3 3h29' : 'M1 13h64'} pathLength={100} />
+              <path className="live" d="M1 13h17l4-8 6 17 5-12 3 3h29" pathLength={100} />
+            </svg>
+          </div>
+        )}
       </aside>
       <div className="main">
         <header className="top">
-          <div className="crumbs">
-            {deep ? (
-              <>
-                <Link href={here.href}>{here.label}</Link>
-                <Icon name="chevron" size={14} className="flip" />
-                <span id="crumb" dir="auto" />
-              </>
-            ) : (
-              <span>{here?.label ?? 'TRACE'}</span>
-            )}
-          </div>
+          {parent ? (
+            <Link className="back" href={parent.href}>
+              <Icon name="chevron" size={16} style={{ rotate: '180deg' }} className="flip" />
+              {parent.label}
+            </Link>
+          ) : (
+            <span className="phone brand" style={{ margin: 0, padding: 0 }}>
+              <Mark size={24} />
+              TRACE
+            </span>
+          )}
+          <button type="button" className="find" onClick={() => setFinding(true)}>
+            <Icon name="search" size={16} />
+            <span className="desk">{t('جست‌وجو و رفتن به…', 'Search or go to…')}</span>
+            <kbd className="desk">⌘K</kbd>
+          </button>
           <div className="top-end">
-            {state && !online && (
-              <span className="state failed phone-only">
-                <span className="dot bad" />
-                {t('سرور قطع', 'Offline')}
-              </span>
-            )}
             <button
               type="button"
               className="btn primary"
               disabled={!state?.groups.length}
-              onClick={() => setAsking(true)}
+              onClick={() => ask()}
             >
               <Icon name="plus" size={16} />
-              {t('درخواست تازه', 'New request')}
+              <span>{t('درخواست تازه', 'New request')}</span>
             </button>
           </div>
         </header>
@@ -130,38 +198,65 @@ export function Shell({ children }: { children: ReactNode }) {
                         )
                       : t('سرویس تریس جواب نمی‌دهد.', 'The Trace service isn’t answering.')}
               </span>
-              <span className="actions">
-                {problem === 'signed-out' ? (
-                  <a className="btn" href="/sign-in?next=/app">
-                    {t('ورود', 'Sign in')}
-                  </a>
-                ) : (
-                  <button type="button" className="btn" onClick={() => void refresh()}>
-                    {t('دوباره', 'Retry')}
-                  </button>
-                )}
-              </span>
+              {problem === 'signed-out' ? (
+                <a className="btn sm" href="/sign-in?next=/app">
+                  {t('ورود', 'Sign in')}
+                </a>
+              ) : (
+                <button type="button" className="btn sm" onClick={() => void refresh()}>
+                  {t('دوباره', 'Retry')}
+                </button>
+              )}
             </div>
           )}
-          {children}
+          {/* A new page arrives as a whole; inside it the parts follow in order. */}
+          <div key={pathname}>{children}</div>
         </main>
       </div>
       <nav className="tabs-bottom" aria-label={t('منوی پنل', 'Panel menu')}>
-        {items
-          .filter((item) => item.href !== '/app/projects')
-          .map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              aria-current={isAt(item.href) ? 'page' : undefined}
-            >
-              <Icon name={item.icon} size={21} />
+        {items.slice(0, 4).map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            aria-current={isAt(item.href) ? 'page' : undefined}
+          >
+            {isAt(item.href) && (
+              <motion.span className="tab-on" layoutId="tab" transition={glide} />
+            )}
+            <Icon name={item.icon} size={22} />
+            <span>{item.label}</span>
+            {item.count ? <span className="count num">{n(item.count)}</span> : null}
+          </Link>
+        ))}
+        <button
+          type="button"
+          aria-expanded={more}
+          aria-current={['/app/groups', '/app/settings'].some(isAt) ? 'page' : undefined}
+          onClick={() => setMore(true)}
+        >
+          {['/app/groups', '/app/settings'].some(isAt) && (
+            <motion.span className="tab-on" layoutId="tab" transition={glide} />
+          )}
+          <Icon name="menu" size={22} />
+          <span>{t('بیشتر', 'More')}</span>
+        </button>
+      </nav>
+      <Dialog open={more} onClose={() => setMore(false)} title={t('بیشتر', 'More')}>
+        <div className="more-list">
+          {items.slice(4).map((item) => (
+            <Link key={item.href} href={item.href} className="card">
+              <Icon name={item.icon} size={22} />
               {item.label}
-              {item.count ? <span className="count num">{format.n(item.count)}</span> : null}
             </Link>
           ))}
-      </nav>
-      <NewRequest open={asking} onClose={() => setAsking(false)} />
+        </div>
+        <div className="actions" style={{ justifyContent: 'space-between' }}>
+          <LangSwitch className="btn" />
+          <ThemeSwitch />
+        </div>
+      </Dialog>
+      <NewRequest key={request.id} request={request} />
+      <Palette open={finding} onClose={() => setFinding(false)} />
     </div>
   );
 }

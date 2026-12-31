@@ -2316,3 +2316,63 @@
   the request to stop.
 - Verification: 65 relay, 62 runner, 5 contract, 132 CLI and 520 web unit tests, 16 browser tests, lint
   and types.
+
+### Project memory, goals and the manager's overview
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-31
+- Owner's direction: managers must see how projects stand without asking anybody. The source is the agents'
+  conversations, not Telegram: of 546 rounds of work in the connected conversations 24 came from there.
+- The runner reads quiet conversations, keeps a private memory per project and sends a copy to the relay.
+  Every decision, risk and open entry carries the words it rests on, and the program checks them.
+- The panel starts with an overview of all projects. Each has a page with its goal, unfinished work, work
+  done, decisions and risks. Goals are suggested by the AI; only a person accepts one or confirms a result.
+- Agents get the memory with every request, through General, and through a private rules file per project.
+- The first rules marked 14 of 16 projects as at risk and left 28 entries waiting for a person in one of
+  them; stricter ones then called every project on track. Both say nothing, so the states are now tied to
+  concrete signs, and the overview counts how long the oldest entry has been waiting.
+- This memory has its own format in `packages/trace-bridge/src/memory.ts`. It is not yet written as
+  repository `.trace` artifacts.
+- All eleven connected conversations were asked to check their memory. Their corrections went back in the
+  normal way, and brought up problems nobody had noticed. After that 305 of 305 quotes were found.
+- Going live showed that one deleted conversation stopped the reading of all others; it is now skipped.
+- Tried with real agents: General answered which projects have problems and why something was decided, and
+  a new conversation refused to overturn a decision without asking.
+- Not seen yet: the weekly report in a real group (its first Friday is 2027-01-01).
+- Verification: 70 relay, 80 runner, 5 contract, 132 CLI (three needed a run alone because of their time
+  limit) and 520 web unit tests, 17 browser tests, lint, types.
+
+### A new design for the whole panel
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-31
+- Owner's review: the panel was "terrible"; the website stays as it is. Every page got one idea of its own
+  around the trace: `DOC/design.md` lists them, with the lessons as cause and rule.
+- New data for it: the relay gives the history of all projects (`/panel/history`), and the runner reads each
+  product's own logo from its folder. Search (Ctrl/⌘ K) finds projects, decisions and work, and can ask the
+  assistant in General. Open points can be answered or handed to an agent where they are read.
+- Going live showed pages that took 13 to 17 seconds: about one answer in ten from the relay hangs on its way
+  to the server. The website now sends a second request after 1.5 seconds and takes whichever is complete first;
+  measured afterwards, pages took 0.5 to 1.5 seconds, with single ones up to 4.8.
+- `motion` was added to the web app for shared and leaving movements; everything rests with reduced motion.
+- A critic who had not built it scored 7.5, then 8.3 after its 18 findings were worked on. The 11 findings of
+  the second look were worked on as well and have not been scored again.
+
+### Videos in Telegram
+
+- Status: Live on the relay, the runner and the own server.
+- Date: 2026-12-31
+- Agents can send finished films into their topic. The first real one, 12 MB, arrived unchanged.
+- A topic for ordering films has its own project and conversation. Paid voices and music are off there, and
+  films for other clients are not to be mentioned.
+- Verification of both: 72 relay, 84 runner, 5 contract and 520 web unit tests, 17 browser tests, lint, types.
+
+### Private projects
+
+- Status: Live on the relay and the runner.
+- Date: 2026-12-31
+- A project can be marked `private`: its conversation is never read into the memory, General is refused its
+  files, and its agent is told to stay inside its own conversation and project. The last part is a rule the
+  agent follows, not a lock.
+- A group that is paired from inside a topic knows that topic at once.
+- Verification: 73 relay and 86 runner tests, lint and types.

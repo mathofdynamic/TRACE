@@ -37,6 +37,11 @@ export class Threads {
     return this.records.get(threadId);
   }
 
+  /** Every known conversation with its project. */
+  all() {
+    return [...this.records].map(([threadId, { project }]) => ({ threadId, project }));
+  }
+
   others(threadId: string, project: string) {
     return [...this.records].flatMap(([id, record]) =>
       id !== threadId && record.project === project ? [record] : [],

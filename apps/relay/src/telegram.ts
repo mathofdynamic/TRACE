@@ -112,6 +112,66 @@ export function createTelegram(token: string, base = 'https://api.telegram.org')
   };
 }
 
+/** Hands a video on while it is still arriving, so that it never has to fit into memory. */
+export async function sendVideo(
+  token: string,
+  base: string | undefined,
+  payload: Record<string, unknown>,
+  video: ReadableStream<Uint8Array>,
+  length: number,
+): Promise<TgReply> {
+  const mark = `trace-${crypto.randomUUID()}`;
+  const encoder = new TextEncoder();
+  const head = encoder.encode(
+    `${Object.entries(payload)
+      .filter(([, value]) => value !== undefined)
+      .map(
+        ([key, value]) =>
+          `--${mark}\r\ncontent-disposition: form-data; name="${key}"\r\n\r\n${typeof value === 'string' ? value : JSON.stringify(value)}\r\n`,
+      )
+      .join(
+        '',
+      )}--${mark}\r\ncontent-disposition: form-data; name="video"; filename="video.mp4"\r\ncontent-type: video/mp4\r\n\r\n`,
+  );
+  const tail = encoder.encode(`\r\n--${mark}--\r\n`);
+  const { readable, writable } = new FixedLengthStream(head.length + length + tail.length);
+  const filling = (async () => {
+    const first = writable.getWriter();
+    await first.write(head);
+    first.releaseLock();
+    await video.pipeTo(writable, { preventClose: true });
+    const last = writable.getWriter();
+    await last.write(tail);
+    await last.close();
+  })();
+  try {
+    const [response] = await Promise.all([
+      fetch(`${base ?? 'https://api.telegram.org'}/bot${token}/sendVideo`, {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${mark}` },
+        body: readable,
+      }),
+      filling,
+    ]);
+    const body = (await response.json()) as {
+      ok?: boolean;
+      result?: unknown;
+      error_code?: number;
+      description?: string;
+    };
+    return body.ok
+      ? { ok: true, result: body.result }
+      : {
+          ok: false,
+          code: body.error_code ?? response.status,
+          description: body.description ?? 'Unknown Telegram error',
+        };
+  } catch {
+    // The error text can contain the request URL, which contains the bot token.
+    return { ok: false, code: 0, description: 'Telegram could not be reached' };
+  }
+}
+
 export function isTemporary(reply: TgReply) {
   return !reply.ok && (reply.code === 0 || reply.code === 429 || reply.code >= 500);
 }

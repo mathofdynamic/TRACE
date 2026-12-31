@@ -1,7 +1,10 @@
 import { z } from 'zod';
+import { directionSchema } from './memory.js';
 
+export * from './memory.js';
 export * from './panel.js';
 export * from './report.js';
+export * from './week.js';
 
 /** The contract between the relay (Cloudflare) and the runner (the user's own server). */
 export const bridgeProtocolVersion = 1;
@@ -85,6 +88,9 @@ export const factsSchema = z.object({
 export type Facts = z.infer<typeof factsSchema>;
 
 export const maxPictures = 6;
+export const maxVideos = 3;
+/** What Telegram takes from a bot, with a little room for the form around it. */
+export const maxVideoBytes = 49 * 1024 * 1024;
 
 export const outcomeSchema = z.object({
   /** `stopped`: somebody asked for it while the agent was working. */
@@ -119,6 +125,8 @@ export const relayMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ack'), taskId: z.number().int().positive() }),
   z.object({ type: z.literal('enable_project'), name: projectNameSchema }),
   z.object({ type: z.literal('stop'), taskId: z.number().int().positive() }),
+  /** Everything people decided about the projects, whenever something changed. */
+  z.object({ type: z.literal('direction'), direction: directionSchema }),
 ]);
 export type RelayMessage = z.infer<typeof relayMessageSchema>;
 

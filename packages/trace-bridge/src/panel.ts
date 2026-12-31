@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Facts, Lang, Outcome, TaskKind } from './index.js';
+import type { Goal, Health, Note, ProjectMemory } from './memory.js';
 
 /** Stands in for a project name when every topic of a group has a project of its own. */
 export const eachTopic = '*';
@@ -37,6 +38,8 @@ export type PanelTask = {
   files: Array<{ name: string; image: boolean }>;
   /** Captions of the pictures of the result, which may be empty. */
   images: string[];
+  /** Videos of the result. The bot may only hand out small ones again; the rest play in Telegram. */
+  videos: Array<{ caption: string; seconds: number; playable: boolean }>;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -80,6 +83,48 @@ export type PanelRunner = {
   candidates: string[];
 };
 
+/** A project the way somebody who steers it looks at it. */
+export type PanelProject = {
+  project: string;
+  /** The name people know it by: its topic, or else its short name. */
+  title: string;
+  about: string | null;
+  health: Health | null;
+  goal: Goal | null;
+  updatedAt: number;
+  lastWorkAt: number | null;
+  /** Finished work of the last seven days. */
+  week: number;
+  open: number;
+  risks: number;
+  decisions: number;
+  /** Unfinished work that cannot go on without a person. */
+  waits: Note[];
+};
+
+export type PanelProjectPage = PanelProject & {
+  memory: ProjectMemory;
+  topics: Array<{ chatId: number; topicId: number; title: string; link: string | null }>;
+};
+
+/** Everything that happened, over all projects, for charts, reports and search. */
+export type PanelHistory = {
+  work: Array<
+    { project: string } & Pick<
+      ProjectMemory['work'][number],
+      'id' | 'at' | 'title' | 'result' | 'status' | 'live' | 'telegram' | 'commits'
+    >
+  >;
+  notes: Array<
+    { project: string; kind: 'decision' | 'risk' | 'open' } & Pick<
+      Note,
+      'id' | 'at' | 'text' | 'why' | 'state' | 'person' | 'closedAt'
+    >
+  >;
+  /** Logos by project, as data addresses. */
+  icons: Record<string, string>;
+};
+
 export type PanelState = {
   now: number;
   timeZone: string;
@@ -87,6 +132,7 @@ export type PanelState = {
   groups: PanelGroup[];
   topics: PanelTopic[];
   overlaps: PanelOverlap[];
+  projects: PanelProject[];
 };
 
 const chat = z.number().int();
@@ -131,6 +177,41 @@ export const panelActionSchema = z.discriminatedUnion('type', [
     at: z.number().int().min(0).max(1439),
   }),
   z.object({ type: z.literal('enable_project'), name: z.string().regex(/^[\w.-]{1,80}$/) }),
+  /** Sets, accepts or changes what a project is heading for. */
+  z.object({
+    type: z.literal('goal'),
+    project: z.string().regex(/^[\w.-]{1,80}$/),
+    text: z.string().trim().min(1).max(240),
+    results: z
+      .array(
+        z.object({
+          /** Null for a new one. */
+          id: z
+            .string()
+            .regex(/^[\w-]{1,40}$/)
+            .nullable(),
+          text: z.string().trim().min(1).max(240),
+        }),
+      )
+      .min(1)
+      .max(12),
+    by,
+  }),
+  /** A person looked: the result is reached, or it is not. */
+  z.object({
+    type: z.literal('goal_result'),
+    project: z.string().regex(/^[\w.-]{1,80}$/),
+    result: z.string().regex(/^[\w-]{1,40}$/),
+    reached: z.boolean(),
+    by,
+  }),
+  /** This decision, risk or unfinished work is no longer true. */
+  z.object({
+    type: z.literal('close_note'),
+    project: z.string().regex(/^[\w.-]{1,80}$/),
+    note: z.string().regex(/^[a-z]\d{1,6}$/),
+    by,
+  }),
 ]);
 export type PanelAction = z.infer<typeof panelActionSchema>;
 export type PanelActionResult = { ok: true; code?: string } | { ok: false; error: string };

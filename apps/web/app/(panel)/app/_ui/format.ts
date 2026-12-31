@@ -47,12 +47,16 @@ export function useFormat(timeZone = 'Asia/Tehran') {
     const clock = make({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     const day = make({ weekday: 'long', day: 'numeric', month: 'long' });
     const short = make({ day: 'numeric', month: 'short' });
+    const digit = make({ day: 'numeric' });
+    const weekday = make({ weekday: 'long' });
     const n = (value: number) => number.format(value);
     return {
       n,
       clock: (time: number) => clock.format(time),
       day: (time: number) => day.format(time),
       short: (time: number) => short.format(time),
+      digit: (time: number) => digit.format(time),
+      weekday: (time: number) => weekday.format(time),
       ago(time: number, now: number) {
         const minutes = Math.round((time - now) / 60_000);
         if (Math.abs(minutes) < 1) return t('همین الان', 'just now');

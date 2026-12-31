@@ -1,246 +1,205 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
-import { addDays, brief, buildReport, dayOf, startOfDay, type PanelTopic } from '@trace/bridge';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import type { Health, PanelProject } from '@trace/bridge';
 import { Icon } from '../../../ui/icon';
+import { Reveal } from '../../../ui/motion';
 import { useLang } from '../../../ui/preferences';
+import { AtWork } from './_ui/at-work';
 import { usePanel } from './_ui/data';
-import { lastMessage, lastTime, statusOfTopic, topicPath, useFormat } from './_ui/format';
-import { Bones, ChartLegend, DayChart, Empty, order, StateBadge, TopicRow } from './_ui/parts';
+import { statusOfTopic, useFormat } from './_ui/format';
+import { Inbox, useDesks } from './_ui/inbox';
+import { Bones, Empty, Logo, order, Seg } from './_ui/parts';
+import { byUrgency, projectPath } from './_ui/projects';
+import { River, RiverLegend } from './_ui/river';
 
-const urgency = { waiting: 0, question: 1, failed: 2, working: 3, shipped: 4, done: 5 };
+type Filter = 'all' | Health['state'];
 
-export default function TodayPage() {
+export default function OverviewPage() {
   const { t } = useLang();
-  const router = useRouter();
-  const { state, problem } = usePanel();
+  const { state, problem, history } = usePanel();
   const format = useFormat(state?.timeZone);
-  const view = useMemo(() => {
-    if (!state) return null;
-    const { now, timeZone, topics } = state;
-    const today = dayOf(now, timeZone);
-    const report = (day: string) =>
-      buildReport(topics, startOfDay(day, timeZone), startOfDay(addDays(day, 1), timeZone));
-    const by = (...wanted: string[]) =>
-      topics
-        .filter((topic) => wanted.includes(statusOfTopic(topic)))
-        .sort((a, b) => lastTime(b) - lastTime(a));
-    return {
-      need: by('waiting', 'question', 'failed')
-        .filter(
-          // A failure someone already saw stops asking for attention after two days.
-          (topic) => statusOfTopic(topic) !== 'failed' || lastTime(topic) > now - 48 * 3_600_000,
-        )
-        .sort((a, b) => urgency[statusOfTopic(a)] - urgency[statusOfTopic(b)]),
-      working: by('working'),
-      finished: by('shipped', 'done').filter((topic) => dayOf(lastTime(topic), timeZone) === today),
-      totals: report(today).totals,
-      bars: Array.from({ length: 14 }, (_, i) => {
-        const day = addDays(today, i - 13);
-        const { shipped, done } = report(day).totals;
-        return { key: day, label: format.short(startOfDay(day, timeZone)), shipped, done };
-      }),
-    };
-  }, [state, format]);
-
-  if (!state || !view) return problem ? null : <Bones />;
-  if (!state.groups.length && !state.topics.length) return <FirstSteps />;
-  const { totals } = view;
+  const [filter, setFilter] = useState<Filter>('all');
+  const [days, setDays] = useState<'14' | '30'>('30');
+  // A phone has room for two weeks of stops.
+  useEffect(() => {
+    if (matchMedia('(max-width: 800px)').matches) setDays('14');
+  }, []);
+  const desks = useDesks();
+  const projects = useMemo(() => [...(state?.projects ?? [])].sort(byUrgency), [state]);
+  if (!state) return problem ? null : <Bones heights={[150, 360, 620]} />;
+  if (!state.groups.length && !state.topics.length && !projects.length) return <FirstSteps />;
+  const running = state.topics.filter((topic) => statusOfTopic(topic) === 'working');
+  const newest = (history?.work ?? [])
+    .filter((work) => work.live && work.status === 'done')
+    .slice(-3)
+    .reverse();
+  const titles = new Map(projects.map((project) => [project.project, project.title]));
+  const shown = projects.filter(
+    (project) => filter === 'all' || (project.health?.state ?? 'on_track') === filter,
+  );
+  const waiting = desks.reduce((sum, desk) => sum + desk.entries.length, 0);
   return (
     <>
-      <div className="head rise">
-        <div>
-          <h1>{format.day(state.now)}</h1>
-          <p>
-            {view.need.length
-              ? t(
-                  `${format.n(view.need.length)} مورد منتظر شماست`,
-                  `${view.need.length} ${view.need.length === 1 ? 'thing needs' : 'things need'} you`,
-                )
-              : view.working.length
-                ? t(
-                    'چیزی منتظر شما نیست، ایجنت‌ها مشغول کارند',
-                    'Nothing needs you; the agents are working',
-                  )
-                : t('همه‌چیز مرتب است', 'All clear')}
-          </p>
-        </div>
-      </div>
+      <header className="hello rise">
+        <p className="muted">{format.day(state.now)}</p>
+        <Headline projects={projects} filter={filter} onFilter={setFilter} />
+      </header>
 
-      {view.need.length > 0 && (
-        <section
-          className="card rise"
-          style={order(1)}
-          aria-label={t('منتظر شما', 'Waiting for you')}
-        >
-          {view.need.map((topic) => (
-            <Ask key={`${topic.chatId}:${topic.topicId}`} topic={topic} />
+      {running.length > 0 && (
+        <div className="working rise" style={order(1)}>
+          {running.map((topic) => (
+            <AtWork key={`${topic.chatId}:${topic.topicId}`} topic={topic} />
           ))}
+        </div>
+      )}
+
+      {desks.length > 0 && (
+        <section className="block rise" style={{ ...order(2), marginTop: 34 }}>
+          <div className="block-head">
+            <h2>{t('منتظر شما', 'Waiting for you')}</h2>
+            <span className="muted">
+              {t(`${format.n(waiting)} مورد`, `${waiting} ${waiting === 1 ? 'item' : 'items'}`)}
+            </span>
+          </div>
+          <Inbox desks={desks} />
         </section>
       )}
 
-      {state.overlaps
-        .filter((overlap) => overlap.at > state.now - 24 * 3_600_000 && overlap.topics.length === 2)
-        .slice(0, 2)
-        .map((overlap) => (
-          <div
-            className="note rise"
-            style={{ ...order(2), marginTop: 16, marginBottom: 0 }}
-            key={overlap.at}
-          >
-            <Icon name="branch" />
-            <span>
-              {t('دو کار یک فایل را تغییر داده‌اند: ', 'Two tasks changed the same file: ')}
-              {overlap.topics.map((topic, i) => (
-                <span key={topic.topicId}>
-                  {i > 0 && t(' و ', ' and ')}
-                  <Link
-                    href={topicPath(topic)}
-                    style={{ textDecoration: 'underline', textUnderlineOffset: 3 }}
-                  >
-                    {topic.title}
-                  </Link>
-                </span>
-              ))}
-              {' · '}
-              <span className="ltr dim">{overlap.files[0]}</span>
-            </span>
-          </div>
-        ))}
-
-      <section
-        className="card metrics rise"
-        style={{ ...order(2), marginTop: 16 }}
-        aria-label={t('آمار امروز', 'Today in numbers')}
-      >
-        <div>
-          <span>{t('درخواست', 'Requests')}</span>
-          <b className="num">{format.n(totals.requests)}</b>
-        </div>
-        <div>
-          <span>{t('منتشرشده', 'Shipped')}</span>
-          <b className="num">{format.n(totals.shipped)}</b>
-        </div>
-        <div>
-          <span>{t('فایل تغییرکرده', 'Files changed')}</span>
-          <b className="num">{format.n(totals.files)}</b>
-        </div>
-        <div>
-          <span>{t('زمان معمول تا جواب', 'Usual time to an answer')}</span>
-          <b className="num">{totals.medianMs === null ? '—' : format.span(totals.medianMs)}</b>
-        </div>
-      </section>
-
-      <div className="two">
-        <div className="stack">
-          {view.working.length > 0 && (
-            <section className="card rise" style={order(3)}>
-              <div className="card-head">{t('در حال انجام', 'In progress')}</div>
-              {view.working.map((topic) => (
-                <TopicRow key={`${topic.chatId}:${topic.topicId}`} topic={topic} />
-              ))}
-            </section>
-          )}
-          <section className="card rise" style={order(4)}>
-            <div className="card-head">
-              {t('تمام‌شده‌های امروز', 'Finished today')}
-              <Link className="muted" href="/app/tasks">
-                {t('همهٔ کارها', 'All tasks')}
-              </Link>
-            </div>
-            {view.finished.length ? (
-              view.finished.map((topic) => (
-                <TopicRow key={`${topic.chatId}:${topic.topicId}`} topic={topic} />
-              ))
-            ) : (
-              <Empty
-                icon="check"
-                title={t('امروز هنوز کاری تمام نشده', 'Nothing finished yet today')}
+      {projects.length > 0 && (
+        <section className="block rise" style={order(4)}>
+          <div className="block-head">
+            <h2>{t('مسیر پروژه‌ها', 'Where projects have been')}</h2>
+            <div className="actions">
+              <RiverLegend />
+              <Seg
+                label={t('بازه', 'Period')}
+                value={days}
+                onChange={setDays}
+                options={[
+                  ['14', t('دو هفته', '14 days')],
+                  ['30', t('یک ماه', '30 days')],
+                ]}
               />
-            )}
-          </section>
-        </div>
-        <section className="card rise" style={order(5)}>
-          <div className="card-head">{t('دو هفتهٔ اخیر', 'Last two weeks')}</div>
-          <DayChart bars={view.bars} onPick={(day) => router.push(`/app/reports?day=${day}`)} />
-          <div style={{ padding: '0 18px 16px' }}>
-            <ChartLegend />
+            </div>
+          </div>
+          {shown.length ? (
+            <River projects={shown} days={Number(days)} />
+          ) : (
+            <div className="card">
+              <Empty title={t('هیچ پروژه‌ای در این وضعیت نیست', 'No project is in this state')}>
+                <button type="button" className="btn" onClick={() => setFilter('all')}>
+                  {t('همهٔ پروژه‌ها', 'All projects')}
+                </button>
+              </Empty>
+            </div>
+          )}
+        </section>
+      )}
+
+      {newest.length > 0 && (
+        <section className="block">
+          <div className="block-head">
+            <h2>{t('تازه‌ترین چیزهایی که مردم می‌بینند', 'Newest things people can see')}</h2>
+            <Link className="btn sm quiet" href="/app/reports">
+              {t('همهٔ گزارش‌ها', 'All reports')}
+              <Icon name="arrow" size={15} className="flip" />
+            </Link>
+          </div>
+          <div className="trio">
+            {newest.map((work, i) => (
+              <Reveal key={`${work.project}-${work.id}`} delay={i * 90}>
+                <Link className="card fresh" href={projectPath(work.project)}>
+                  <span>
+                    <Logo project={work.project} title={titles.get(work.project)} size={30} />
+                    <b className="one" dir="auto">
+                      {titles.get(work.project) ?? work.project}
+                    </b>
+                    <time className="dim small" suppressHydrationWarning>
+                      {format.ago(work.at, state.now)}
+                    </time>
+                  </span>
+                  <h3 dir="auto" className="line-up">
+                    {work.title}
+                  </h3>
+                  <p dir="auto" className="line-up clamp" style={{ '--lines': 4 } as CSSProperties}>
+                    {work.result}
+                  </p>
+                </Link>
+              </Reveal>
+            ))}
           </div>
         </section>
-      </div>
+      )}
     </>
   );
 }
 
-function Ask({ topic }: { topic: PanelTopic }) {
+/** How everything stands, in one sentence you can press. */
+function Headline({
+  projects,
+  filter,
+  onFilter,
+}: {
+  projects: PanelProject[];
+  filter: Filter;
+  onFilter: (filter: Filter) => void;
+}) {
   const { t } = useLang();
-  const { act, state } = usePanel();
-  const format = useFormat(state?.timeZone);
-  const [busy, setBusy] = useState(false);
-  const status = statusOfTopic(topic);
-  const waiting = topic.tasks.find((task) => task.state === 'confirm');
-  const answer = async (type: 'confirm' | 'decline', done: string) => {
-    if (!waiting) return;
-    setBusy(true);
-    await act({ type, taskId: waiting.id }, done);
-    setBusy(false);
+  const format = useFormat();
+  const of = (state: Health['state']) =>
+    projects.filter((project) => (project.health?.state ?? 'on_track') === state);
+  const [stuck, risk, fine] = [of('stuck'), of('at_risk'), of('on_track')];
+  if (!projects.length)
+    return <h1>{t('هنوز پروژه‌ای خوانده نشده', 'No project has been read yet')}</h1>;
+  if (!stuck.length && !risk.length)
+    return <h1>{t('همهٔ پروژه‌ها در مسیرند', 'Every project is on track')}</h1>;
+  const names = {
+    stuck: t('گیر کرده', 'stuck'),
+    at_risk: t('در خطر', 'at risk'),
+    on_track: t('در مسیر', 'on track'),
   };
   return (
-    <article className="ask">
-      <h3>
-        <Link href={topicPath(topic)} dir="auto">
-          {topic.title}
-        </Link>
-        <StateBadge status={status} />
-        <small className="dim" suppressHydrationWarning style={{ fontWeight: 400 }}>
-          <bdi>{topic.project}</bdi> · {format.ago(lastTime(topic), state!.now)}
-        </small>
-      </h3>
-      <div>
-        <p dir="auto">{brief(lastMessage(topic) ?? topic.tasks.at(-1)!.text, 260)}</p>
-        {waiting && waiting.reasons.length > 0 && (
-          <div className="why">
-            {waiting.reasons.slice(0, 4).map((reason) => (
-              <span key={reason} dir="auto">
-                {brief(reason, 90)}
+    <h1 className={filter === 'all' ? '' : 'chosen'}>
+      {(
+        [
+          ['stuck', stuck],
+          ['at_risk', risk],
+          ['on_track', fine],
+        ] as const
+      ).map(
+        ([state, list]) =>
+          list.length > 0 && (
+            <button
+              key={state}
+              type="button"
+              className={`word ${state}`}
+              aria-pressed={filter === state}
+              title={t('فقط همین‌ها را نشان بده', 'Show only these')}
+              onClick={() => onFilter(filter === state ? 'all' : state)}
+            >
+              <span className="num">{format.n(list.length)}</span>
+              <em>{names[state]}</em>
+              <span className="logos">
+                {list.slice(0, 6).map((project) => (
+                  <Logo
+                    key={project.project}
+                    project={project.project}
+                    title={project.title}
+                    size={36}
+                  />
+                ))}
+                {list.length > 6 && (
+                  <span className="rest num">
+                    {t(`+${format.n(list.length - 6)}`, `+${list.length - 6}`)}
+                  </span>
+                )}
               </span>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="actions">
-        {waiting ? (
-          <>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy}
-              onClick={() =>
-                void answer('confirm', t('تأیید شد، در حال انتشار', 'Confirmed, shipping now'))
-              }
-            >
-              {t('تأیید و انتشار', 'Confirm and ship')}
             </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void answer('decline', t('منتشر نمی‌شود', 'It won’t ship'))}
-            >
-              {t('منتشر نشود', 'Don’t ship')}
-            </button>
-          </>
-        ) : (
-          <Link className="btn" href={topicPath(topic)}>
-            {status === 'question'
-              ? t('جواب بدهید', 'Answer')
-              : t('ببینید چه شد', 'See what happened')}
-          </Link>
-        )}
-      </div>
-    </article>
+          ),
+      )}
+    </h1>
   );
 }
 
@@ -249,101 +208,61 @@ function FirstSteps() {
   const { state } = usePanel();
   const online = Boolean(state?.runner.online);
   const ready = Boolean(state?.runner.projects.length);
+  const steps = [
+    {
+      done: online,
+      title: t('سرور وصل باشد', 'The server is connected'),
+      text: online
+        ? state!.runner.name
+        : t('سرور را روشن کنید؛ خودش وصل می‌شود.', 'Turn the server on; it connects by itself.'),
+    },
+    {
+      done: ready,
+      title: t('یک پروژه روشن باشد', 'A project is switched on'),
+      text: ready
+        ? state!.runner.projects.join(t('، ', ', '))
+        : t('از فهرست پروژه‌های سرور انتخاب کنید.', 'Choose one from the server’s projects.'),
+      link: ['/app/projects', t('پروژه‌ها', 'Projects')],
+    },
+    {
+      done: false,
+      title: t('یک گروه تلگرام وصل شود', 'A Telegram group is connected'),
+      text: t('کد بگیرید و در گروه بفرستید.', 'Get a code and send it in the group.'),
+      link: ['/app/groups?connect=1', t('وصل کردن گروه', 'Connect a group')],
+    },
+  ];
+  const next = steps.findIndex((step) => !step.done);
   return (
-    <>
-      <div className="head rise">
-        <div>
-          <h1>{t('سه قدم تا اولین کار', 'Three steps to the first task')}</h1>
-          <p>
-            {t(
-              'هر قدم که انجام شود، همین‌جا تیک می‌خورد.',
-              'Each step is ticked here as soon as it’s done.',
-            )}
-          </p>
-        </div>
-      </div>
-      <section className="card steps rise" style={order(1)}>
-        <div className={online ? 'ok' : ''}>
-          <div>
-            <h3>{t('سرور وصل باشد', 'The server is connected')}</h3>
-            <p>
-              {online
-                ? state!.runner.name
-                : t(
-                    'سرور را روشن کنید؛ خودش وصل می‌شود.',
-                    'Turn the server on; it connects by itself.',
-                  )}
-            </p>
-          </div>
-        </div>
-        <div className={ready ? 'ok' : ''}>
-          <div>
-            <h3>{t('یک پروژه روشن باشد', 'A project is switched on')}</h3>
-            <p>
-              {ready
-                ? state!.runner.projects.join(t('، ', ', '))
-                : t(
-                    'از فهرست پروژه‌های سرور انتخاب کنید.',
-                    'Choose one from the server’s projects.',
-                  )}
-            </p>
-          </div>
-          <Link className="btn" href="/app/projects">
-            {t('پروژه‌ها', 'Projects')}
-          </Link>
-        </div>
-        <div>
-          <div>
-            <h3>{t('یک گروه تلگرام وصل شود', 'A Telegram group is connected')}</h3>
-            <p>{t('کد بگیرید و در گروه بفرستید.', 'Get a code and send it in the group.')}</p>
-          </div>
-          <Link className="btn primary" href="/app/groups?connect=1">
-            {t('وصل کردن گروه', 'Connect a group')}
-          </Link>
-        </div>
-      </section>
-      <h2 className="section-title rise" style={order(2)}>
-        {t('بعد، در گروه این‌طور بنویسید', 'Then write in the group like this')}
-      </h2>
-      <div className="samples rise" style={order(3)}>
-        {(
-          [
-            [
-              t('یک تغییر', 'A change'),
-              t(
-                'دکمهٔ خرید روی موبایل خیلی کوچیکه، بزرگش کن',
-                'The buy button is tiny on phones, make it bigger',
-              ),
-              t('انجام می‌شود، بررسی می‌شود و منتشر می‌شود.', 'It gets done, checked and shipped.'),
-            ],
-            [
-              t('یک عکس', 'A screenshot'),
-              t('این قسمت رو ببین، نوشته‌ها روی هم افتاده', 'Look at this part, the text overlaps'),
-              t(
-                'ایجنت عکس را می‌بیند و جایش را پیدا می‌کند.',
-                'The agent looks at it and finds the place.',
-              ),
-            ],
-            [
-              t('یک سؤال', 'A question'),
-              t('چرا ایمیل سفارش‌ها دیر می‌رسه؟', 'Why do order emails arrive late?'),
-              t(
-                'جواب می‌گیرید، بدون این‌که چیزی عوض شود.',
-                'You get an answer, and nothing is changed.',
-              ),
-            ],
-          ] as const
-        ).map(([title, ask, then]) => (
-          <div className="card" key={title}>
-            <b>{title}</b>
-            <q>{ask}</q>
-            <p>
-              <Icon name="check" size={16} />
-              {then}
-            </p>
-          </div>
+    <div className="start">
+      <header className="hello rise">
+        <h1>{t('سه قدم تا اولین کار', 'Three steps to the first task')}</h1>
+        <p className="muted">
+          {t(
+            'هر قدم که انجام شود، خط همین‌جا جلو می‌رود.',
+            'The line moves on by itself as soon as a step is done.',
+          )}
+        </p>
+      </header>
+      <ol className="steps">
+        {steps.map((step, i) => (
+          <li
+            key={step.title}
+            className={`rise ${step.done ? 'done' : i === next ? 'next' : ''}`}
+            style={order(i + 1)}
+          >
+            <i>{step.done && <Icon name="check" size={16} />}</i>
+            <div>
+              <h2>{step.title}</h2>
+              <p className="muted">{step.text}</p>
+              {step.link && !step.done && (
+                <Link className={`btn ${i === next ? 'primary' : ''}`} href={step.link[0]!}>
+                  <span>{step.link[1]}</span>
+                </Link>
+              )}
+            </div>
+          </li>
         ))}
-      </div>
-    </>
+      </ol>
+    </div>
   );
 }

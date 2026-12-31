@@ -25,11 +25,20 @@ const projectSchema = z.object({
    * are what the risk check looks at. Only together with `threadId`.
    */
   folders: z.array(z.string().min(1)).max(10).optional(),
+  /** The part of those repositories that is this project, when several projects share one. */
+  area: z.string().max(200).optional(),
+  /** The product's logo. Without it the usual places in its folders are tried. */
+  icon: z.string().min(1).optional(),
   /**
    * This is General: it answers questions about every other project and passes work on to their
    * topics. Its folder is only a place to sit in; the guard keeps it from changing anything.
    */
   desk: z.boolean().optional(),
+  /**
+   * Belongs to other people than the rest: its conversation is never read into the memory, General
+   * cannot look at it, and its agent is told to stay inside its own conversation and project.
+   */
+  private: z.boolean().optional(),
 });
 export type ProjectConfig = z.infer<typeof projectSchema>;
 
@@ -49,6 +58,17 @@ export const configSchema = z.object({
     .default({ provider: 'claudeAgent', model: 'claude-opus-5-6', options: { effort: 'high' } }),
   /** For looking at videos and GIFs. Without it the agent is told that it cannot see them. */
   ffmpeg: z.string().min(1).default('ffmpeg'),
+  /**
+   * The memory of the projects: the connected conversations are read once they are quiet, and
+   * what a manager has to know is kept in `folder` and shown in the panel. Off without it.
+   */
+  memory: z
+    .object({
+      folder: z.string().min(1),
+      model: z.string().min(1).default('claude-sonnet-5-6'),
+      quietMinutes: z.number().min(0).max(240).default(5),
+    })
+    .optional(),
   maxParallel: z.number().int().min(1).max(10).default(3),
   projects: z.record(z.string().regex(/^[\w.-]{1,80}$/), projectSchema),
 });

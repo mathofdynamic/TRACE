@@ -1,17 +1,18 @@
 'use client';
 
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useRef, useState } from 'react';
-import { eachTopic, type PanelGroup } from '@trace/bridge';
+import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { brief, eachTopic, type PanelGroup, type PanelTopic } from '@trace/bridge';
 import { Icon } from '../../../../ui/icon';
 import { useLang } from '../../../../ui/preferences';
 import { usePanel } from '../_ui/data';
-import { useFormat } from '../_ui/format';
-import { Bones, Dialog, Empty, order, Pick } from '../_ui/parts';
+import { lastMessage, lastTime, statusOfTopic, topicPath, useFormat } from '../_ui/format';
+import { Bones, Dialog, directionOf, Empty, Face, Logo, order, Pick } from '../_ui/parts';
 
 export default function GroupsPage() {
   return (
-    <Suspense fallback={<Bones />}>
+    <Suspense fallback={<Bones heights={[80, 520]} />}>
       <Groups />
     </Suspense>
   );
@@ -21,7 +22,8 @@ function Groups() {
   const { t } = useLang();
   const { state, problem } = usePanel();
   const [open, setOpen] = useState(useSearchParams().get('connect') === '1');
-  if (!state) return problem ? null : <Bones />;
+  if (!state) return problem ? null : <Bones heights={[80, 520]} />;
+  const groups = [...state.groups].sort((a, b) => b.topics.length - a.topics.length);
   return (
     <>
       <div className="head rise">
@@ -29,25 +31,21 @@ function Groups() {
           <h1>{t('گروه‌های تلگرام', 'Telegram groups')}</h1>
           <p>
             {t(
-              'گروه به یک پروژه وصل است، یا هر تاپیکش به پروژهٔ خودش. هر عضو گروه می‌تواند کار بفرستد.',
-              'A group belongs to one project, or each of its topics to its own. Every member can send work.',
+              'هر تاپیک با یک سیم به پروژه‌اش وصل است. هر چه آنجا بنویسند، به ایجنت همان پروژه می‌رسد.',
+              'Each topic is wired to its project. Whatever people write there reaches that project’s agent.',
             )}
           </p>
         </div>
-        <button type="button" className="btn primary" onClick={() => setOpen(true)}>
+        <button type="button" className="btn" onClick={() => setOpen(true)}>
           <Icon name="plus" size={16} />
           {t('وصل کردن گروه', 'Connect a group')}
         </button>
       </div>
-      {state.groups.length ? (
-        <div className="grid">
-          {state.groups.map((group, i) => (
-            <GroupCard key={group.chatId} group={group} i={i + 1} />
-          ))}
-        </div>
+      {groups.length ? (
+        groups.map((group, i) => <Board key={group.chatId} group={group} i={i + 1} />)
       ) : (
-        <section className="card rise" style={order(1)}>
-          <Empty icon="group" title={t('هنوز گروهی وصل نیست', 'No group is connected yet')}>
+        <div className="card rise" style={order(1)}>
+          <Empty title={t('هنوز گروهی وصل نیست', 'No group is connected yet')}>
             <p>
               {t(
                 'یک کد می‌گیرید و در گروه می‌فرستید. کمتر از یک دقیقه.',
@@ -55,10 +53,10 @@ function Groups() {
               )}
             </p>
             <button type="button" className="btn primary" onClick={() => setOpen(true)}>
-              {t('وصل کردن گروه', 'Connect a group')}
+              <span>{t('وصل کردن گروه', 'Connect a group')}</span>
             </button>
           </Empty>
-        </section>
+        </div>
       )}
       <Connect open={open} onClose={() => setOpen(false)} />
     </>
@@ -67,13 +65,20 @@ function Groups() {
 
 const half = Array.from({ length: 48 }, (_, i) => i * 30);
 
-function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
+function Board({ group, i }: { group: PanelGroup; i: number }) {
   const { t } = useLang();
   const { act, state } = usePanel();
   const format = useFormat(state?.timeZone);
   const [asking, setAsking] = useState(false);
-  const count = state!.topics.filter((topic) => topic.chatId === group.chatId).length;
   const each = group.project === eachTopic;
+  // A project is called what its topic is called, also before its memory exists.
+  const names = new Map([
+    ...group.topics.flatMap(
+      ({ topicId, project, title }): Array<[string, string]> =>
+        topicId && project ? [[project, title]] : [],
+    ),
+    ...state!.projects.map((project): [string, string] => [project.project, project.title]),
+  ]);
   const times = half.includes(group.reportAt)
     ? half
     : [...half, group.reportAt].sort((a, b) => a - b);
@@ -84,74 +89,51 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
         ? t(`گزارش هر روز ساعت ${format.minutes(at)}`, `Daily report at ${format.minutes(at)}`)
         : t('گزارش خاموش شد', 'Report turned off'),
     );
+  const wired = group.topics.filter((topic) => topic.project).length;
+  const heard = new Map(
+    state!.topics
+      .filter((topic) => topic.chatId === group.chatId)
+      .map((topic) => [topic.topicId, topic]),
+  );
+  // What needs a wire comes first, then the places where something happened last.
+  const rows = [...group.topics].sort(
+    (a, b) =>
+      Number(Boolean(a.project)) - Number(Boolean(b.project)) ||
+      (heard.has(b.topicId) ? lastTime(heard.get(b.topicId)!) : 0) -
+        (heard.has(a.topicId) ? lastTime(heard.get(a.topicId)!) : 0),
+  );
   return (
-    <section className="card group rise" style={order(i)}>
-      <div className="card-head">
-        <span dir="auto">{group.title || t('گروه بی‌نام', 'Unnamed group')}</span>
-        <span className="muted">
-          {each ? t('هر تاپیک، پروژهٔ خودش', 'One project per topic') : group.project}
+    <section className="board card rise" style={order(i)}>
+      <header>
+        <span className="plane">
+          <Icon name="send" size={24} className="flip" />
         </span>
-      </div>
-      {each && group.topics.length < 2 && (
-        <div className="set">
-          <p>
-            {t(
-              'در هر تاپیک یک پیام بنویسید تا اینجا دیده شود.',
-              'Write a message in each topic and it shows up here.',
-            )}
+        <div>
+          <h2 dir="auto" className="line-up">
+            {group.title || t('گروه بی‌نام', 'Unnamed group')}
+          </h2>
+          <p className="muted">
+            {each
+              ? t(
+                  `${format.n(wired)} تاپیک از ${format.n(group.topics.length)} تا وصل است`,
+                  `${wired} of ${group.topics.length} topics are wired`,
+                )
+              : t('همهٔ گروه روی یک پروژه', 'The whole group is on one project')}
           </p>
         </div>
-      )}
-      {group.topics.map((topic) => (
-        <div className="set" key={topic.topicId}>
-          {topic.topicId ? (
-            <h3 dir="auto">{topic.title}</h3>
-          ) : (
-            <div>
-              <h3 dir="auto">{topic.title}</h3>
-              <p>
-                {t(
-                  'با پروژهٔ general، دستیار جواب می‌دهد و کارها را به تاپیک‌ها می‌سپارد',
-                  'With the project “general”, an assistant answers and passes work on to the topics',
-                )}
-              </p>
-            </div>
-          )}
-          <Pick
-            end
-            label={t(`پروژهٔ ${topic.title}`, `Project of ${topic.title}`)}
-            value={topic.project ?? ''}
-            options={[
-              ['', t('وصل نیست', 'Not connected')],
-              ...[
-                ...new Set([...state!.runner.projects, ...(topic.project ? [topic.project] : [])]),
-              ].map((name): [string, string] => [name, name]),
-            ]}
-            onChange={(name) =>
-              void act(
-                {
-                  type: 'link',
-                  chatId: group.chatId,
-                  topicId: topic.topicId,
-                  project: name || null,
-                },
-                name
-                  ? t(`«${topic.title}» وصل شد`, `“${topic.title}” is connected`)
-                  : t(`«${topic.title}» قطع شد`, `“${topic.title}” is disconnected`),
-              )
-            }
-          />
-        </div>
-      ))}
-      <div className="set">
-        <div>
-          <h3>{t('گزارش روزانه در گروه', 'Daily report in the group')}</h3>
-          <p>{t('روزهای بدون کار، پیامی نمی‌آید', 'Quiet days get no message')}</p>
-        </div>
-        <div className="actions">
+        <div className="report-set">
+          <span>
+            <b>{t('گزارش روزانه', 'Daily report')}</b>
+            <small>
+              {group.reportOn
+                ? t('جمعه‌ها خلاصهٔ هفته هم می‌آید', 'On Fridays the week comes too')
+                : t('خاموش است', 'It is off')}
+            </small>
+          </span>
           {group.reportOn && (
             <Pick
               end
+              small
               label={t('ساعت گزارش', 'Report time')}
               value={String(group.reportAt)}
               options={times.map((at) => [String(at), format.minutes(at)])}
@@ -167,18 +149,56 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
             onClick={() => void report(!group.reportOn, group.reportAt)}
           />
         </div>
-      </div>
-      <div className="set">
-        <p>
-          {t(
-            `${format.n(count)} تاپیک در دو هفتهٔ اخیر`,
-            `${count} ${count === 1 ? 'topic' : 'topics'} in the last two weeks`,
-          )}
-        </p>
-        <button type="button" className="btn quiet" onClick={() => setAsking(true)}>
+        <button type="button" className="btn sm quiet" onClick={() => setAsking(true)}>
           {t('قطع اتصال', 'Disconnect')}
         </button>
-      </div>
+      </header>
+      {each ? (
+        <ul className="wires">
+          {rows.map((topic, k) => (
+            <Wire
+              key={topic.topicId}
+              group={group}
+              topic={topic}
+              heard={heard.get(topic.topicId)}
+              names={names}
+              i={k}
+            />
+          ))}
+          {group.topics.length < 2 && (
+            <li className="hint muted">
+              {t(
+                'در هر تاپیک یک پیام بنویسید تا سیمش اینجا پیدا شود.',
+                'Write a message in each topic, and its wire shows up here.',
+              )}
+            </li>
+          )}
+        </ul>
+      ) : (
+        <ul className="wires single">
+          <li>
+            <span className="talk">
+              <Icon name="chat" size={18} />
+              <span>
+                <b>{t('همهٔ تاپیک‌ها', 'Every topic')}</b>
+                <small>
+                  {t(
+                    `${format.n(heard.size)} گفت‌وگو در دو هفته`,
+                    `${heard.size} ${heard.size === 1 ? 'conversation' : 'conversations'} in two weeks`,
+                  )}
+                </small>
+              </span>
+            </span>
+            <i className={`wire ${heard.size ? 'warm' : ''}`}>
+              <span />
+            </i>
+            <span className="btn sm end">
+              <Logo project={group.project} title={names.get(group.project)} size={24} />
+              {group.project}
+            </span>
+          </li>
+        </ul>
+      )}
       <Dialog
         open={asking}
         onClose={() => setAsking(false)}
@@ -210,6 +230,111 @@ function GroupCard({ group, i }: { group: PanelGroup; i: number }) {
         </div>
       </Dialog>
     </section>
+  );
+}
+
+/** One topic: what was said there last, and the agent it reaches. */
+function Wire({
+  group,
+  topic,
+  heard,
+  names,
+  i,
+}: {
+  group: PanelGroup;
+  topic: PanelGroup['topics'][number];
+  heard: PanelTopic | undefined;
+  names: Map<string, string>;
+  i: number;
+}) {
+  const { t } = useLang();
+  const { act, state } = usePanel();
+  const last = heard?.tasks.filter((task) => task.kind === 'request').at(-1);
+  const busy = heard && statusOfTopic(heard) === 'working';
+  // The answer says more about a topic than the question; greetings say nothing.
+  const answer =
+    heard && lastMessage(heard)?.replace(/^\s*(?:سلام|hi|hello)[^\n.!]*[\n.!]\s*/i, '');
+  const words = (working: boolean | undefined) =>
+    brief((working ? last?.text : answer || last?.text) || t('(فایل)', '(files)'), 90);
+  // Light only runs where something really happened.
+  const warm = busy || (heard && lastTime(heard) > state!.now - 24 * 3_600_000);
+  const said = last && (
+    <small className="one line-up" dir={directionOf(words(busy))}>
+      {busy && t('ایجنت مشغول است: ', 'The agent is on it: ')}
+      {words(busy)}
+    </small>
+  );
+  const inside = (
+    <>
+      {last ? <Face name={last.author} size={34} /> : <Icon name="chat" size={18} />}
+      <span>
+        <b className="one line-up" dir="auto">
+          {topic.title}
+        </b>
+        {said ?? (
+          <small className="one line-up">
+            {topic.project
+              ? t('هنوز چیزی گفته نشده', 'Nothing was said yet')
+              : t('پیام‌هایش به هیچ ایجنتی نمی‌رسد', 'Its messages reach no agent')}
+          </small>
+        )}
+      </span>
+    </>
+  );
+  const options = [
+    ...new Set([...state!.runner.projects, ...(topic.project ? [topic.project] : [])]),
+  ];
+  return (
+    <li className={`${topic.project ? '' : 'loose'} rise`} style={order(Math.min(i, 10))}>
+      {heard ? (
+        <Link className="talk" href={topicPath(heard)}>
+          {inside}
+        </Link>
+      ) : (
+        <span className="talk">{inside}</span>
+      )}
+      <i
+        className={`wire ${warm ? 'warm' : ''} ${busy ? 'busy' : ''}`}
+        style={{ '--i': i } as CSSProperties}
+      >
+        <span />
+      </i>
+      <Pick
+        end
+        small
+        label={t(`پروژهٔ ${topic.title}`, `Project of ${topic.title}`)}
+        value={topic.project ?? ''}
+        lead={(name) =>
+          name ? (
+            <Logo project={name} title={names.get(name)} size={24} />
+          ) : (
+            <span className="no-logo">
+              <Icon name="plus" size={14} />
+            </span>
+          )
+        }
+        options={[
+          ['', topic.project ? t('وصل نباشد', 'Not connected') : t('وصل کنید', 'Connect it')],
+          ...options.map((name): [string, string] => [
+            name,
+            name === 'general' ? t('دستیار', 'Assistant') : (names.get(name) ?? name),
+          ]),
+        ]}
+        onChange={(name) =>
+          void act(
+            {
+              type: 'link',
+              chatId: group.chatId,
+              topicId: topic.topicId,
+              project: name || null,
+            },
+            name
+              ? t(`«${topic.title}» وصل شد`, `“${topic.title}” is connected`)
+              : t(`«${topic.title}» قطع شد`, `“${topic.title}” is disconnected`),
+          )
+        }
+      />
+    </li>
   );
 }
 
@@ -269,6 +394,13 @@ function Connect({ open, onClose }: { open: boolean; onClose: () => void }) {
               label={t('پروژه', 'Project')}
               value={project}
               onChange={setChosen}
+              lead={(name) =>
+                name === eachTopic ? (
+                  <Icon name="branch" size={18} />
+                ) : (
+                  <Logo project={name} size={22} />
+                )
+              }
               options={[
                 ...projects.map((name): [string, string] => [name, name]),
                 [eachTopic, t('چند پروژه، هر تاپیک یکی', 'Several, one per topic')],
@@ -282,7 +414,7 @@ function Connect({ open, onClose }: { open: boolean; onClose: () => void }) {
               disabled={busy}
               onClick={() => void get()}
             >
-              {t('کد بگیر', 'Get a code')}
+              <span>{t('کد بگیر', 'Get a code')}</span>
             </button>
           </div>
         </>
@@ -313,7 +445,7 @@ function Connect({ open, onClose }: { open: boolean; onClose: () => void }) {
           </div>
           <div className="dialog-foot">
             <button type="button" className={`btn ${joined ? 'primary' : ''}`} onClick={close}>
-              {joined ? t('تمام', 'Done') : t('بعداً', 'Later')}
+              <span>{joined ? t('تمام', 'Done') : t('بعداً', 'Later')}</span>
             </button>
           </div>
           {!joined && (

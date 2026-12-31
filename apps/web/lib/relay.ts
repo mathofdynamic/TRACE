@@ -1,4 +1,11 @@
-import type { PanelAction, PanelActionResult, PanelState, PanelTopic } from '@trace/bridge';
+import type {
+  PanelAction,
+  PanelActionResult,
+  PanelHistory,
+  PanelProjectPage,
+  PanelState,
+  PanelTopic,
+} from '@trace/bridge';
 import type { TraceSession } from '@trace/auth';
 import { getRequestTraceSession } from './request-database';
 
@@ -53,7 +60,7 @@ export async function relayFetch(path: string, init: RequestInit = {}) {
       ...init,
       headers: { ...init.headers, authorization: `Bearer ${config.token}` },
       cache: 'no-store',
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(init.signal ? [init.signal] : [])]),
     });
   } catch {
     throw new RelayError('unreachable');
@@ -63,11 +70,70 @@ export async function relayFetch(path: string, init: RequestInit = {}) {
   return response;
 }
 
-export const loadState = async (days: number) =>
-  (await (await relayFetch(`/panel/state?days=${days}`)).json()) as PanelState;
+type Answer = { bytes: Uint8Array<ArrayBuffer> };
 
-export const loadTopic = async (chatId: number, topicId: number) =>
-  (await (await relayFetch(`/panel/topics/${chatId}/${topicId}`)).json()) as PanelTopic;
+/**
+ * Reads something from the relay. Now and then an answer hangs halfway on its way here, so a second
+ * request sets out while the first is still waited for, and whichever is complete first counts.
+ */
+export async function relayRead(path: string, after: readonly number[] = [0, 1_500, 4_000]) {
+  const stop = new AbortController();
+  const attempt = async (wait: number): Promise<Answer> => {
+    if (wait)
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, wait);
+        stop.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('Not needed any more'));
+        });
+      });
+    const response = await relayFetch(path, { signal: stop.signal });
+    try {
+      return { bytes: new Uint8Array(await response.arrayBuffer()) };
+    } catch {
+      throw new RelayError('unreachable');
+    }
+  };
+  // What is certainly wrong is said at once instead of being asked again.
+  const certain = (error: unknown) => error instanceof RelayError && error.reason !== 'unreachable';
+  try {
+    return await new Promise<Answer>((resolve, reject) => {
+      let left = after.length;
+      for (const wait of after)
+        attempt(wait).then(resolve, (error: unknown) => {
+          left -= 1;
+          if (certain(error) || !left) reject(error as Error);
+        });
+    });
+  } finally {
+    stop.abort();
+  }
+}
+
+const read = async <T>(path: string) =>
+  JSON.parse(new TextDecoder().decode((await relayRead(path)).bytes)) as T;
+
+export const loadState = async (days: number): Promise<PanelState> => ({
+  projects: [], // A relay from before the memory does not send them.
+  ...(await read<Omit<PanelState, 'projects'>>(`/panel/state?days=${days}`)),
+});
+
+export const loadTopic = (chatId: number, topicId: number) =>
+  read<PanelTopic>(`/panel/topics/${chatId}/${topicId}`);
+
+export const loadHistory = (days: number) => read<PanelHistory>(`/panel/history?days=${days}`);
+
+export const loadProject = (name: string) =>
+  read<PanelProjectPage>(`/panel/projects/${encodeURIComponent(name)}`);
+
+let drawn: Record<string, string> | null = null;
+/** Logos hardly ever change, so a page never waits for them twice. */
+export async function loadIcons() {
+  const fresh = loadHistory(1).then(({ icons }) => (drawn = icons));
+  if (!drawn) return fresh.catch(() => ({}));
+  void fresh.catch(() => undefined);
+  return drawn;
+}
 
 export const sendAction = async (action: PanelAction) =>
   (await (

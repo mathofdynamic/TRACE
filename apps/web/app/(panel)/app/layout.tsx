@@ -2,7 +2,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
 import type { PanelState } from '@trace/bridge';
-import { loadState, panelAccess, RelayError } from '../../../lib/relay';
+import { loadIcons, loadState, panelAccess, RelayError } from '../../../lib/relay';
 import { pathHeader } from '../../../lib/lang';
 import { requestLang } from '../../../lib/request-lang';
 import { Icon } from '../../../ui/icon';
@@ -39,8 +39,12 @@ export default async function PanelLayout({ children }: Readonly<{ children: Rea
     );
   let state: PanelState | null = null;
   let problem: Problem = null;
+  // Logos come with the page: letters that turn into logos a moment later would flicker.
+  let icons: Record<string, string> = {};
   try {
+    const drawn = loadIcons();
     state = await loadState(14);
+    icons = await drawn;
   } catch (error) {
     problem = error instanceof RelayError ? error.reason : 'unreachable';
   }
@@ -48,6 +52,7 @@ export default async function PanelLayout({ children }: Readonly<{ children: Rea
   return (
     <PanelProvider
       initial={state}
+      icons={icons}
       problem={problem}
       user={{ name: name || githubLogin, login: githubLogin, email }}
     >

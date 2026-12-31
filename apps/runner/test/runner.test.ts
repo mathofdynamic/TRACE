@@ -71,6 +71,7 @@ async function setup() {
     stills: undefined as undefined | Error,
     uploads: [] as Array<[number, number, string]>,
     uploadError: undefined as Error | undefined,
+    clips: [] as Array<[number, number, string, string]>,
     stops: [] as string[],
     stopWorks: true,
     onCheck: undefined as undefined | (() => Promise<void> | void),
@@ -168,6 +169,14 @@ async function setup() {
         picture: async (path) => {
           if (path.includes('broken')) throw new Error('not a picture');
           return path.includes('tall') ? null : new TextEncoder().encode(path);
+        },
+        clip: async (path) => {
+          if (path.includes('broken')) throw new Error('not a video');
+          return { path, width: 1080, height: 1920, seconds: 20 };
+        },
+        uploadClip: async (id, place, { path }, caption) => {
+          world.clips.push([id, place, path, caption]);
+          return !path.includes('refused');
         },
         upload: async (id, place, data) => {
           if (world.uploadError) throw world.uploadError;
@@ -587,6 +596,30 @@ describe('safety helpers', () => {
       links: ['https://ok.example'],
       risk: 'risky',
     });
+  });
+});
+
+describe('videos of the result', () => {
+  const film = (...videos: unknown[]) =>
+    finished(block({ status: 'done', message: 'Here it is', risk: 'normal', videos }));
+
+  it('are sent before the answer, with their caption', async () => {
+    w.replies.push(film({ path: '/tmp/teaser.mp4', caption: 'Teaser' }));
+    await w.runner.accept(task());
+    expect(w.clips).toEqual([[1, 0, '/tmp/teaser.mp4', 'Teaser']]);
+    expect(last()).toMatchObject({ outcome: { status: 'done', message: 'Here it is' } });
+    expect(JSON.stringify(last())).not.toContain('/tmp/');
+  });
+
+  it('are missed out loud: a refused, broken or relative one is told to the team', async () => {
+    w.replies.push(
+      film({ path: '/tmp/refused.mp4' }, { path: '/tmp/broken.mp4' }, 'relative.mp4', '/tmp/4.mp4'),
+    );
+    await w.runner.accept(task());
+    const { message } = (last() as { outcome: { message: string } }).outcome;
+    expect(message).toMatch(/^Here it is\n\n/);
+    expect(message).toMatch(/did not reach Telegram|به تلگرام نرسید/);
+    expect(w.clips).toEqual([[1, 0, '/tmp/refused.mp4', '']]);
   });
 });
 

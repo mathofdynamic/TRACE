@@ -1,6 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { Outcome, RelayMessage } from '@trace/bridge';
+import {
+  goalProgress,
+  type Note,
+  type Outcome,
+  type ProjectMemory,
+  type RelayMessage,
+} from '@trace/bridge';
 import { Hub, type SqlValue } from '../src/hub.js';
 import type { TgMessage, TgReply } from '../src/telegram.js';
 import { splitText } from '../src/telegram.js';
@@ -750,6 +756,29 @@ describe('pictures of the result', () => {
   });
 });
 
+describe('videos of the result', () => {
+  const video = (bytes = 5_000_000) => ({ fileId: 'v1', caption: 'Teaser', seconds: 30, bytes });
+
+  it('have a place in the topic of running work, once, and can be played in the panel', async () => {
+    await t.say('make a teaser', { topic: 10 });
+    const { id } = t.tasks()[0]!;
+    expect(t.hub.clipPlace(id, 0)).toMatchObject({ chat_id: chat.id, message_thread_id: 10 });
+    expect(t.hub.clipPlace(id, 3)).toBeNull();
+    expect(t.hub.clipPlace(99, 0)).toBeNull();
+    t.hub.saveClip(id, 1, video(30_000_000));
+    t.hub.saveClip(id, 0, video());
+    expect(t.hub.clipPlace(id, 0)).toBeNull();
+    await t.result(id);
+    expect(t.hub.clipPlace(id, 2)).toBeNull();
+    expect(t.hub.clip(id, 0)?.fileId).toBe('v1');
+    expect(t.hub.clip(id, 2)).toBeNull();
+    expect(t.hub.panelTopic(chat.id, 10)!.tasks[0]!.videos).toEqual([
+      { caption: 'Teaser', seconds: 30, playable: true },
+      { caption: 'Teaser', seconds: 30, playable: false },
+    ]);
+  });
+});
+
 describe('stopping', () => {
   const stops = () => t.world.toRunner.filter((m) => m.type === 'stop');
 
@@ -820,6 +849,17 @@ describe('a group where every topic has its own project', () => {
       s.world.calls.filter((c) => c.method === 'sendMessage').map((c) => String(c.payload.text));
     return { s, link, tasks, texts };
   }
+
+  it('knows the topic in which the group was paired', async () => {
+    const s = setup();
+    const made = await s.hub.panelAction({ type: 'pair', project: '*' });
+    await s.say(`/pair ${made.ok ? made.code : ''}`, { topic: 7, ...name('Bugs') });
+    expect(s.hub.panelState(1).groups[0]!.topics).toContainEqual({
+      topicId: 7,
+      title: 'Bugs',
+      project: null,
+    });
+  });
 
   it('sends each topic to its own project and keeps the topic names people chose', async () => {
     const { s, link, tasks } = await many();
@@ -1093,5 +1133,183 @@ describe('a group where every topic has its own project', () => {
     expect(
       await s.hub.panelAction({ type: 'link', chatId: chat.id, topicId: 5, project: null }),
     ).toEqual({ ok: false, error: 'changed' });
+  });
+});
+
+describe('memory of the projects', () => {
+  const memory = (change: Partial<ProjectMemory> = {}): ProjectMemory => ({
+    version: 1,
+    project: 'trace',
+    updatedAt: 1,
+    about: 'A tool',
+    health: { state: 'at_risk', why: 'Payments fail for some people', at: 1 },
+    work: [
+      {
+        id: 'w1',
+        at: Date.parse('2026-12-29T10:00:00Z'),
+        title: 'New checkout',
+        request: 'Build it',
+        why: null,
+        result: 'Built',
+        status: 'done',
+        live: true,
+        checked: null,
+        telegram: false,
+        commits: 2,
+      },
+    ],
+    decisions: [note('d1', 'Cards only')],
+    risks: [],
+    open: [{ ...note('o1', 'Bank contract'), person: true }],
+    suggestion: {
+      text: 'People can pay',
+      results: [
+        { id: 's1', text: 'A card works', state: 'ready', proof: 'Seen', by: null, at: null },
+        { id: 's2', text: 'Refunds work', state: 'open', proof: null, by: null, at: null },
+      ],
+      suggested: true,
+      by: null,
+      at: 1,
+    },
+    reached: [],
+    ...change,
+  });
+  const note = (id: string, text: string): Note => ({
+    id,
+    at: 1,
+    text,
+    why: null,
+    proof: { quote: text, found: true },
+    state: 'active',
+    closedAt: null,
+    closedBy: null,
+    person: false,
+  });
+  const accept = (results = [{ id: 's1' as string | null, text: 'A card works' }]) =>
+    t.hub.panelAction({
+      type: 'goal',
+      project: 'trace',
+      text: 'People can pay',
+      results,
+      by: 'Mo',
+    });
+  const directions = () =>
+    t.world.toRunner.flatMap((message) =>
+      message.type === 'direction' ? [message.direction] : [],
+    );
+  const goal = () => t.hub.panelProject('trace')!.goal!;
+
+  it('shows a project with a goal that counts nothing until a person accepts it', async () => {
+    t.hub.saveMemory(memory());
+    const [project] = t.hub.panelState(1).projects;
+    expect(project).toMatchObject({ project: 'trace', week: 1, open: 1, decisions: 1 });
+    expect(project!.waits.map((entry) => entry.id)).toEqual(['o1']);
+    expect(goalProgress(goal())).toBeNull();
+    await accept();
+    expect(goalProgress(goal())).toEqual({ done: 0, total: 1 });
+    expect(goal().results[0]).toMatchObject({ state: 'ready', proof: 'Seen' });
+    await t.hub.panelAction({
+      type: 'goal_result',
+      project: 'trace',
+      result: 's1',
+      reached: true,
+      by: 'Mo',
+    });
+    expect(goalProgress(goal())).toEqual({ done: 1, total: 1 });
+    expect(directions().at(-1)!.goals.trace!.results[0]).toMatchObject({ state: 'done', by: 'Mo' });
+    expect(t.hub.panelProject('nothing')).toBeNull();
+  });
+
+  it('gives the history of all projects, with logos, inside the asked days', () => {
+    const old = { ...memory().work[0]!, id: 'w2', at: Date.parse('2026-10-01T10:00:00Z') };
+    const closed = { ...note('r1', 'Solved long ago'), state: 'closed' as const, closedAt: 5 };
+    t.hub.saveMemory(
+      memory({
+        icon: 'data:image/png;base64,AAAA',
+        work: [old, ...memory().work],
+        risks: [closed],
+      }),
+    );
+    const history = t.hub.panelHistory(30);
+    expect(history.work.map((work) => [work.project, work.id])).toEqual([['trace', 'w1']]);
+    expect(history.notes.map((entry) => entry.kind)).toEqual(['decision', 'open']);
+    expect(history.icons).toEqual({ trace: 'data:image/png;base64,AAAA' });
+    expect(t.hub.panelHistory(200).work).toHaveLength(2);
+  });
+
+  it('keeps an accepted goal, and starts a result anew when its words change', async () => {
+    t.hub.saveMemory(memory());
+    await accept([
+      { id: 's1', text: 'Every card works' },
+      { id: null, text: 'Invoices arrive' },
+    ]);
+    t.hub.saveMemory(memory({ suggestion: { ...memory().suggestion!, text: 'Something else' } }));
+    expect(goal().text).toBe('People can pay');
+    expect(goal().results.map((result) => [result.text, result.state, result.proof])).toEqual([
+      ['Every card works', 'open', null],
+      ['Invoices arrive', 'open', null],
+    ]);
+    expect(new Set(goal().results.map((result) => result.id)).size).toBe(2);
+  });
+
+  it('asks about a reached result, and after a no only when something new happened', async () => {
+    t.hub.saveMemory(memory());
+    await accept([{ id: 's2', text: 'Refunds work' }]);
+    const says = (at: number) =>
+      t.hub.saveMemory(memory({ reached: [{ id: 's2', proof: 'A refund arrived', at }] }));
+    says(t.world.now + 1);
+    expect(goal().results[0]).toMatchObject({ state: 'ready', proof: 'A refund arrived' });
+    t.world.now += 1_000;
+    await t.hub.panelAction({
+      type: 'goal_result',
+      project: 'trace',
+      result: 's2',
+      reached: false,
+      by: 'Mo',
+    });
+    says(t.world.now - 500);
+    expect(goal().results[0]!.state).toBe('open');
+    says(t.world.now + 500);
+    expect(goal().results[0]!.state).toBe('ready');
+  });
+
+  it('hides what a person closed at once, tells the runner, and refuses unknown entries', async () => {
+    t.hub.saveMemory(memory());
+    const close = (id: string) =>
+      t.hub.panelAction({ type: 'close_note', project: 'trace', note: id, by: 'Mo' });
+    expect(await close('o1')).toEqual({ ok: true });
+    expect(await close('o1')).toEqual({ ok: false, error: 'changed' });
+    expect(await close('d9')).toEqual({ ok: false, error: 'changed' });
+    expect(t.hub.panelState(1).projects[0]).toMatchObject({ open: 0, waits: [] });
+    expect(directions().at(-1)!.closed).toMatchObject([{ project: 'trace', id: 'o1', by: 'Mo' }]);
+    t.restart();
+    t.world.toRunner.length = 0;
+    await t.hub.handleRunner({
+      type: 'hello',
+      protocol: 1,
+      name: 'home',
+      projects: ['trace'],
+      candidates: [],
+    });
+    expect(directions()).toHaveLength(1);
+  });
+
+  it('reports the week once, on Friday evening, the projects in trouble first', async () => {
+    t.db.exec('UPDATE groups SET report_on = 1');
+    t.hub.saveMemory(memory());
+    const at = async (time: string) => {
+      t.world.now = Date.parse(time);
+      await t.hub.advance();
+      await t.hub.advance();
+    };
+    await at('2026-12-31T18:00:00Z');
+    expect(t.texts()).toEqual([]);
+    await at('2027-01-01T18:00:00Z');
+    expect(t.texts()).toHaveLength(1);
+    expect(t.texts()[0]).toContain('trace: at risk\nPayments fail for some people');
+    expect(t.texts()[0]).toContain('Latest: New checkout');
+    expect(t.texts()[0]).toContain('Oldest: Bank contract');
+    await at('2027-01-02T18:00:00Z');
+    expect(t.texts()).toHaveLength(1);
   });
 });

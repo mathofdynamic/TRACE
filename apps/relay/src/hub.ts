@@ -1,24 +1,34 @@
 import {
+  active,
   addDays,
   buildReport,
   dayOf,
   eachTopic,
   maxPictures,
+  maxVideos,
   minuteOfDay,
   reportText,
   retryDelayMs,
   startOfDay,
   taskLifetimeMs,
+  weekText,
   type BoardTopic,
   type BridgeTask,
   type Facts,
+  type Goal,
+  type GoalResult,
   type Lang,
+  type Note,
   type Outcome,
   type PanelAction,
   type PanelActionResult,
+  type PanelHistory,
+  type PanelProject,
+  type PanelProjectPage,
   type PanelState,
   type PanelTask,
   type PanelTopic,
+  type ProjectMemory,
   type Quoted,
   type RelayMessage,
   type RunnerMessage,
@@ -88,7 +98,10 @@ type TaskRow = {
   /** Pictures of the result as Telegram keeps them, once they were sent. */
   shots: string | null;
   stopped_by: string | null;
+  /** Videos of the result, by their place. */
+  clips: string | null;
 };
+export type Clip = { fileId: string; caption: string; seconds: number; bytes: number };
 type Shot = { fileId?: string; caption: string };
 type GroupRow = {
   chat_id: number;
@@ -98,6 +111,8 @@ type GroupRow = {
   report_on: number;
   report_at: number;
   reported_day: string | null;
+  /** The Friday of the last weekly report. */
+  reported_week: string | null;
 };
 type TopicRow = {
   chat_id: number;
@@ -132,6 +147,9 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS overlaps (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT NOT NULL, task_a INTEGER NOT NULL, task_b INTEGER NOT NULL, files TEXT NOT NULL, total INTEGER NOT NULL, UNIQUE (task_a, task_b))`,
   `CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS shots (task_id INTEGER NOT NULL, place INTEGER NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, place))`,
+  `CREATE TABLE IF NOT EXISTS memories (project TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS goals (project TEXT PRIMARY KEY, data TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS closed_notes (project TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (project, note))`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
 ];
 
@@ -142,11 +160,13 @@ const addedColumns: Array<[table: string, column: string, type: string]> = [
   ['tasks', 'reply', 'TEXT'],
   ['tasks', 'shots', 'TEXT'],
   ['tasks', 'stopped_by', 'TEXT'],
+  ['tasks', 'clips', 'TEXT'],
   ['topics', 'own', 'INTEGER NOT NULL DEFAULT 0'],
   ['topics', 'project', 'TEXT'],
   ['groups', 'report_on', 'INTEGER NOT NULL DEFAULT 1'],
   ['groups', 'report_at', 'INTEGER NOT NULL DEFAULT 1260'],
   ['groups', 'reported_day', 'TEXT'],
+  ['groups', 'reported_week', 'TEXT'],
 ];
 
 export function displayName(user?: TgUser, senderChat?: { title?: string }) {
@@ -203,6 +223,36 @@ export class Hub {
     return true;
   }
 
+  clip(taskId: number, place: number): Clip | null {
+    const clips = this.task(taskId)?.clips;
+    return clips ? ((JSON.parse(clips) as Array<Clip | null>)[place] ?? null) : null;
+  }
+
+  /** Where a video of the result belongs. Null when the work is over or it is there already. */
+  clipPlace(taskId: number, place: number) {
+    const task = this.task(taskId);
+    if (!task || !['sent', 'running'].includes(task.state) || place >= maxVideos) return null;
+    if (this.clip(taskId, place)) return null;
+    return {
+      chat_id: task.chat_id,
+      ...(task.topic_id ? { message_thread_id: task.topic_id } : {}),
+      ...(task.reply_id
+        ? { reply_parameters: { message_id: task.reply_id, allow_sending_without_reply: true } }
+        : {}),
+    };
+  }
+
+  saveClip(taskId: number, place: number, clip: Clip) {
+    const known = this.task(taskId)?.clips;
+    const clips = known ? (JSON.parse(known) as Array<Clip | null>) : [];
+    clips[place] = clip;
+    this.deps.sql(
+      'UPDATE tasks SET clips = ? WHERE id = ?',
+      JSON.stringify(Array.from(clips, (item) => item ?? null)),
+      taskId,
+    );
+  }
+
   async handleUpdate(update: TgUpdate) {
     const { sql, now } = this.deps;
     if (sql('SELECT id FROM updates WHERE id = ?', update.update_id).length) return;
@@ -231,6 +281,7 @@ export class Hub {
         `SELECT * FROM tasks WHERE state IN ('sent', 'running') ORDER BY id`,
       ))
         sendToRunner({ type: 'task', task: this.toBridgeTask(row) });
+      this.direct();
       await this.advance();
       return;
     }
@@ -515,6 +566,15 @@ export class Hub {
       message.chat.title ?? null,
       now(),
     );
+    // Sent inside a topic, it makes that topic known as well.
+    const opened = message.reply_to_message?.forum_topic_created?.name;
+    if (match.project === eachTopic && message.is_topic_message && message.message_thread_id)
+      sql(
+        'INSERT OR IGNORE INTO topics (chat_id, topic_id, title, own) VALUES (?, ?, ?, 2)',
+        message.chat.id,
+        message.message_thread_id,
+        topicTitle(opened ?? `#${message.message_thread_id}`),
+      );
     await answer(match.project === eachTopic ? say.fa.pairedEach : say.fa.paired(match.project));
   }
 
@@ -993,6 +1053,7 @@ export class Hub {
     for (const group of sql<GroupRow>('SELECT * FROM groups WHERE report_on = 1')) {
       if (group.reported_day === day || minuteOfDay(now(), timeZone) < group.report_at) continue;
       sql('UPDATE groups SET reported_day = ? WHERE chat_id = ?', day, group.chat_id);
+      await this.sendWeek(group, day);
       const from = startOfDay(day, timeZone);
       // Talk in General is not work; what came out of it is counted in its topic.
       const talk = group.project === eachTopic ? 0 : null;
@@ -1008,6 +1069,27 @@ export class Hub {
       const name = group.project === eachTopic ? (group.title ?? '') : group.project;
       await this.send(group.chat_id, 0, reportText(report, name, lang, timeZone), {});
     }
+  }
+
+  /** Friday evening, the end of the working week: how every project of the group stands. */
+  private async sendWeek(group: GroupRow, day: string) {
+    const { sql, now, timeZone } = this.deps;
+    const friday = new Date(`${day}T12:00:00Z`).getUTCDay() === 5;
+    if (!friday || group.reported_week === day) return;
+    sql('UPDATE groups SET reported_week = ? WHERE chat_id = ?', day, group.chat_id);
+    const names = new Set(
+      group.project === eachTopic
+        ? sql<{ project: string }>(
+            'SELECT DISTINCT project FROM topics WHERE chat_id = ? AND project IS NOT NULL',
+            group.chat_id,
+          ).map((row) => row.project)
+        : [group.project],
+    );
+    const from = startOfDay(addDays(day, -6), timeZone);
+    const pages = [...names].flatMap((name) => this.panelProject(name) ?? []);
+    if (!pages.length) return;
+    const lang = langOf(pages.map((page) => page.health?.why ?? page.title).join(' '));
+    await this.send(group.chat_id, 0, weekText(pages, from, now(), lang, timeZone), {});
   }
 
   private nextReportAt() {
@@ -1080,6 +1162,7 @@ export class Hub {
           return [{ chatId: task.chat_id, topicId: task.topic_id, title }];
         }),
       })),
+      projects: this.memories().map((memory) => this.overview(memory)),
     };
   }
 
@@ -1090,6 +1173,214 @@ export class Hub {
         (topic) => topic.topicId === topicId,
       ) ?? null
     );
+  }
+
+  // ---- memory of the projects ----
+
+  private goal(project: string): Goal | null {
+    const row = this.deps.sql<{ data: string }>(
+      'SELECT data FROM goals WHERE project = ?',
+      project,
+    )[0];
+    return row ? (JSON.parse(row.data) as Goal) : null;
+  }
+
+  private setGoal(project: string, goal: Goal) {
+    this.deps.sql('INSERT OR REPLACE INTO goals VALUES (?, ?)', project, JSON.stringify(goal));
+  }
+
+  /** The machine that reads the conversations has news about a project. */
+  saveMemory(memory: ProjectMemory) {
+    const { sql, now } = this.deps;
+    sql(
+      'INSERT OR REPLACE INTO memories VALUES (?, ?, ?)',
+      memory.project,
+      JSON.stringify(memory),
+      now(),
+    );
+    const goal = this.goal(memory.project);
+    if (!goal || goal.suggested) {
+      if (memory.suggestion) this.setGoal(memory.project, { ...memory.suggestion, by: null });
+      return;
+    }
+    let changed = false;
+    for (const { id, proof, at } of memory.reached) {
+      const result = goal.results.find((entry) => entry.id === id);
+      // Somebody already looked at this and said no; only something newer asks again.
+      if (result?.state !== 'open' || at <= (result.at ?? 0)) continue;
+      Object.assign(result, { state: 'ready', proof, by: null, at } satisfies Partial<GoalResult>);
+      changed = true;
+    }
+    if (changed) {
+      this.setGoal(memory.project, goal);
+      this.direct();
+    }
+  }
+
+  /** Tells the runner what people decided, so that agents read it before they start. */
+  private direct() {
+    const { sql, sendToRunner } = this.deps;
+    const goals = Object.fromEntries(
+      sql<{ project: string; data: string }>('SELECT * FROM goals').map((row) => [
+        row.project,
+        JSON.parse(row.data) as Goal,
+      ]),
+    );
+    const closed = sql<{ project: string; note: string; by: string; at: number }>(
+      'SELECT * FROM closed_notes',
+    ).map(({ project, note, by, at }) => ({ project, id: note, by, at }));
+    sendToRunner({ type: 'direction', direction: { goals, closed } });
+  }
+
+  private memories(only?: string) {
+    const { sql } = this.deps;
+    const rows = only
+      ? sql<{ data: string }>('SELECT data FROM memories WHERE project = ?', only)
+      : sql<{ data: string }>('SELECT data FROM memories ORDER BY project');
+    return rows.map((row) => {
+      const memory = JSON.parse(row.data) as ProjectMemory;
+      // Closed in the panel a moment ago; the runner writes it into the memory itself.
+      for (const { note, by, at } of sql<{ note: string; by: string; at: number }>(
+        'SELECT * FROM closed_notes WHERE project = ?',
+        memory.project,
+      ))
+        for (const entry of [...memory.decisions, ...memory.risks, ...memory.open])
+          if (entry.id === note && entry.state === 'active')
+            Object.assign(entry, {
+              state: note.startsWith('d') ? 'replaced' : 'closed',
+              closedAt: at,
+              closedBy: by,
+            } satisfies Partial<Note>);
+      return memory;
+    });
+  }
+
+  private overview(memory: ProjectMemory): PanelProject {
+    const { sql, now } = this.deps;
+    const topic = sql<TopicRow>(
+      'SELECT * FROM topics WHERE project = ? AND topic_id > 0 ORDER BY topic_id LIMIT 1',
+      memory.project,
+    )[0];
+    const open = active(memory.open);
+    return {
+      project: memory.project,
+      title: topic?.title ?? memory.project,
+      about: memory.about,
+      health: memory.health,
+      goal: this.goal(memory.project),
+      updatedAt: memory.updatedAt,
+      lastWorkAt: memory.work.at(-1)?.at ?? null,
+      week: memory.work.filter(
+        (work) => work.at > now() - 7 * 24 * 60 * 60_000 && work.status === 'done',
+      ).length,
+      open: open.length,
+      risks: active(memory.risks).length,
+      decisions: active(memory.decisions).length,
+      waits: open.filter((note) => note.person).slice(-20),
+    };
+  }
+
+  panelProject(name: string): PanelProjectPage | null {
+    const memory = this.memories(name)[0];
+    if (!memory) return null;
+    const topics = this.deps
+      .sql<TopicRow>('SELECT * FROM topics WHERE project = ? AND topic_id > 0', name)
+      .map(({ chat_id, topic_id, title, link }) => ({
+        chatId: chat_id,
+        topicId: topic_id,
+        title,
+        link,
+      }));
+    return { ...this.overview(memory), memory, topics };
+  }
+
+  /** The work of the last days and every note that still matters or changed in them. */
+  panelHistory(days: number): PanelHistory {
+    const from = this.deps.now() - days * 24 * 60 * 60_000;
+    const history: PanelHistory = { work: [], notes: [], icons: {} };
+    for (const { project, icon, work, decisions, risks, open } of this.memories()) {
+      if (icon) history.icons[project] = icon;
+      for (const { id, at, title, result, status, live, telegram, commits } of work)
+        if (at >= from)
+          history.work.push({
+            ...{ project, id, at, title, result },
+            ...{ status, live, telegram, commits },
+          });
+      for (const [kind, notes] of [
+        ['decision', decisions],
+        ['risk', risks],
+        ['open', open],
+      ] as const)
+        for (const { id, at, text, why, state, person, closedAt } of notes)
+          if (state === 'active' || (closedAt ?? at) >= from)
+            history.notes.push({
+              ...{ project, kind, id, at },
+              text,
+              why,
+              state,
+              person,
+              closedAt,
+            });
+    }
+    history.work.sort((a, b) => a.at - b.at);
+    return history;
+  }
+
+  private steer(
+    action: Extract<PanelAction, { type: 'goal' | 'goal_result' | 'close_note' }>,
+  ): PanelActionResult {
+    const { sql, now } = this.deps;
+    const gone: PanelActionResult = { ok: false, error: 'changed' };
+    const goal = this.goal(action.project);
+    if (action.type === 'goal') {
+      if (!this.memories(action.project).length && !this.hasProject(action.project)) return gone;
+      this.setGoal(action.project, {
+        text: action.text,
+        results: action.results.map(({ id, text }) => {
+          const known = goal?.results.find((result) => result.id === id);
+          // Other words are another promise: what was shown for the old one proves nothing.
+          return known?.text === text
+            ? known
+            : {
+                id: known ? known.id : crypto.randomUUID().slice(0, 8),
+                text,
+                state: 'open',
+                proof: null,
+                by: null,
+                at: now(),
+              };
+        }),
+        suggested: false,
+        by: action.by,
+        at: now(),
+      });
+    } else if (action.type === 'goal_result') {
+      const result = goal?.results.find((entry) => entry.id === action.result);
+      if (!goal || goal.suggested || !result) return gone;
+      Object.assign(result, {
+        state: action.reached ? 'done' : 'open',
+        by: action.by,
+        at: now(),
+      } satisfies Partial<GoalResult>);
+      this.setGoal(action.project, goal);
+    } else {
+      const memory = this.memories(action.project)[0];
+      const known = [
+        ...(memory?.decisions ?? []),
+        ...(memory?.risks ?? []),
+        ...(memory?.open ?? []),
+      ].some((note) => note.id === action.note && note.state === 'active');
+      if (!known) return gone;
+      sql(
+        'INSERT OR IGNORE INTO closed_notes VALUES (?, ?, ?, ?)',
+        action.project,
+        action.note,
+        action.by,
+        now(),
+      );
+    }
+    this.direct();
+    return { ok: true };
   }
 
   private hasProject(name: string) {
@@ -1131,6 +1422,8 @@ export class Hub {
       );
       return done;
     }
+    if (action.type === 'goal' || action.type === 'goal_result' || action.type === 'close_note')
+      return this.steer(action);
     if (action.type === 'enable_project')
       return sendToRunner({ type: 'enable_project', name: action.name })
         ? done
@@ -1427,6 +1720,13 @@ function toPanelTask(row: TaskRow): PanelTask {
       name,
       image: Boolean(mime?.startsWith('image/')),
     })),
+    videos: row.clips
+      ? (JSON.parse(row.clips) as Array<Clip | null>).map((clip) => ({
+          caption: clip?.caption ?? '',
+          seconds: clip?.seconds ?? 0,
+          playable: Boolean(clip && clip.bytes <= maxFileBytes),
+        }))
+      : [],
     images: row.shots ? (JSON.parse(row.shots) as Shot[]).map((shot) => shot.caption) : [],
     createdAt: row.created_at,
     startedAt: row.started_at,
